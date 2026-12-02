@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ thống PCGD - XMC Cấp Phường (Cloud)</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet" />
+  <style>
+    body { background: #f4f6f9; font-family: "Segoe UI", Roboto, sans-serif; }
+    .top-bar { background: #1f4e78; color: #fff; }
+  </style>
+</head>
+<body>
+{% if not user %}
+  <div class="container py-5" style="max-width: 440px;">
+    <div class="card shadow-sm p-4">
+      <h4 class="text-center fw-bold text-primary mb-2">PCGD - XMC CẤP PHƯỜNG</h4>
+      <p class="text-center text-muted small mb-4">Đăng nhập bằng tài khoản được cấp để thao tác qua trình duyệt</p>
+      <div id="loginErr" class="alert alert-danger d-none"></div>
+      <form id="loginForm" onsubmit="handleLogin(event)">
+        <div class="mb-3">
+          <label class="form-label">Email tài khoản</label>
+          <input type="email" name="email" class="form-control" required placeholder="admin.phuong@lamdong.edu.vn" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Mật khẩu</label>
+          <input type="password" name="password" class="form-control" required />
+        </div>
+        <button type="submit" class="btn btn-primary w-100">Đăng nhập</button>
+      </form>
+    </div>
+  </div>
+  <script>
+    async function handleLogin(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const res = await fetch("/api/login", { method: "POST", body: fd });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        location.reload();
+      } else {
+        const err = document.getElementById("loginErr");
+        err.textContent = data.message || "Đăng nhập thất bại";
+        err.classList.remove("d-none");
+      }
+    }
+  </script>
+{% else %}
+  <nav class="navbar navbar-dark top-bar px-3">
+    <span class="navbar-brand fw-bold"><i class="bi bi-cloud-check me-2"></i>PCGD - XMC CẤP PHƯỜNG (NĐ 20/2014)</span>
+    <div class="d-flex align-items-center gap-3 small">
+      <span>{{ user.unit_name }} ({{ user.role }})</span>
+      <button class="btn btn-sm btn-outline-light" onclick="handleLogout()">Đăng xuất</button>
+    </div>
+  </nav>
+
+  <div class="container-fluid py-4">
+    <div class="row g-3">
+      <div class="col-md-3 col-lg-2">
+        <div class="list-group shadow-sm">
+          <button class="list-group-item list-group-item-action active" onclick="showPane('p-stats', this)">Thống kê NĐ 20</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-import', this)">Upload Excel/CSV</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-add', this)">Nhập đối tượng</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-otp', this)">Ký xác thực OTP</button>
+          {% if user.role == 'ADMIN' %}
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-users', this)">Cấp tài khoản</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-rollover', this)">Kế thừa năm học</button>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="col-md-9 col-lg-10">
+        <!-- Thống kê NĐ 20 -->
+        <div id="p-stats" class="pane card p-4 shadow-sm">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <h5 class="fw-bold text-primary mb-0">Bảng thống kê theo Nghị định 20/2014/NĐ-CP</h5>
+            <div class="d-flex gap-2">
+              <input id="statNamHoc" class="form-control form-control-sm" style="width:130px" value="2026-2027" />
+              <input id="statYear" type="number" class="form-control form-control-sm" style="width:95px" value="2026" />
+              <button class="btn btn-sm btn-primary" onclick="loadStats()">Tính lại</button>
+              <a class="btn btn-sm btn-success" id="btnExportExcel" href="/api/export/nd20.xlsx?year=2026&nam_hoc=2026-2027">Xuất Excel</a>
+            </div>
+          </div>
+          <div class="text-muted small mb-2" id="statSummary"></div>
+          <div class="table-responsive">
+            <table class="table table-bordered table-hover align-middle">
+              <thead class="table-light">
+                <tr><th>Điều</th><th>Chỉ tiêu</th><th class="text-end">Tổng số</th><th class="text-end">Số đạt</th><th class="text-end">Tỷ lệ (%)</th><th>Mức chuẩn</th></tr>
+              </thead>
+              <tbody id="statsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Upload Excel/CSV -->
+        <div id="p-import" class="pane card p-4 shadow-sm d-none">
+          <h5 class="fw-bold text-primary mb-3">Upload file Excel (.xlsx/.xls) hoặc CSV</h5>
+          <form onsubmit="handleImport(event)">
+            <div class="row g-3 mb-3">
+              <div class="col-md-3">
+                <label class="form-label">Năm học</label>
+                <input type="text" name="nam_hoc" class="form-control" value="2026-2027" />
+              </div>
+              <div class="col-md-9">
+                <label class="form-label">Chọn tệp dữ liệu</label>
+                <input type="file" name="file" accept=".xlsx,.xls,.csv" class="form-control" required />
+              </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Tải lên & Nhập dữ liệu</button>
+          </form>
+          <div id="importMsg" class="alert alert-info mt-3 d-none"></div>
+        </div>
+
+        <!-- Nhập 1 đối tượng đầy đủ -->
+        <div id="p-add" class="pane card p-4 shadow-sm d-none">
+          <h5 class="fw-bold text-primary mb-3">Nhập thông tin đối tượng (Phiếu điều tra)</h5>
+          <form onsubmit="handleAddResident(event)">
+            <div class="row g-2">
+              <div class="col-md-2"><label class="form-label">Năm học</label><input name="nam_hoc" class="form-control" value="2026-2027" /></div>
+              <div class="col-md-2"><label class="form-label">Số phiếu</label><input name="so_phieu" class="form-control" /></div>
+              <div class="col-md-4"><label class="form-label">KP/Thôn/Ấp/Tổ</label><input name="to_dan_pho" class="form-control" /></div>
+              <div class="col-md-4"><label class="form-label">Địa chỉ</label><input name="dia_chi" class="form-control" /></div>
+              <div class="col-md-4"><label class="form-label">Chủ hộ</label><input name="chu_ho" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Điện thoại</label><input name="dien_thoai" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Diện cư trú</label><select name="dien_cu_tru" class="form-select"><option>Thường trú</option><option>Tạm trú</option></select></div>
+              <div class="col-md-2"><label class="form-label">Mã NK</label><input name="ma_nhan_khau" class="form-control" /></div>
+              <div class="col-md-4"><label class="form-label">Họ và tên *</label><input name="ho_ten" class="form-control" required /></div>
+              <div class="col-md-2"><label class="form-label">QH chủ hộ</label><input name="quan_he" class="form-control" /></div>
+              <div class="col-md-2"><label class="form-label">Ngày sinh</label><input name="ngay_sinh" class="form-control" placeholder="dd/mm/yyyy" /></div>
+              <div class="col-md-2"><label class="form-label">Năm sinh *</label><input type="number" name="nam_sinh" class="form-control" required /></div>
+              <div class="col-md-2"><label class="form-label">Giới tính</label><select name="gioi_tinh" class="form-select"><option>Nam</option><option>Nữ</option></select></div>
+              <div class="col-md-3"><label class="form-label">CCCD / Mã định danh</label><input name="cccd" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Dân tộc / Tôn giáo</label><input name="dan_toc_ton_giao" class="form-control" value="Kinh / Không" /></div>
+              <div class="col-md-4"><label class="form-label">Cha, mẹ, người đỡ đầu</label><input name="nguoi_do_dau" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Lớp đang học</label><input name="ten_lop" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Trường - Huyện</label><input name="ten_truong" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Trình độ TN</label><select name="trinh_do_tn" class="form-select"><option>Chưa</option><option>Mầm non</option><option>Tiểu học</option><option>THCS</option><option>THPT</option><option>Nghề</option></select></div>
+              <div class="col-md-3"><label class="form-label">Trạng thái học</label><select name="trang_thai_hoc" class="form-select"><option>Đang học</option><option>Hoàn thành</option><option>Bỏ học</option></select></div>
+              <div class="col-md-3"><label class="form-label">Mù chữ</label><select name="tinh_trang_mu_chu" class="form-select"><option>Không</option><option>Học XMC</option><option>CN BC</option><option>Mù chữ</option><option>Tái mù chữ</option></select></div>
+              <div class="col-md-3"><label class="form-label">Khuyết tật</label><input name="khuyet_tat" class="form-control" /></div>
+              <div class="col-md-3"><label class="form-label">Biến động</label><input name="bien_dong" class="form-control" placeholder="Chuyển đến/đi/chết" /></div>
+              <div class="col-md-3"><label class="form-label">Ghi chú</label><input name="ghi_chu" class="form-control" /></div>
+            </div>
+            <button type="submit" class="btn btn-primary mt-3">Lưu đối tượng</button>
+          </form>
+        </div>
+
+        <!-- Ký OTP -->
+        <div id="p-otp" class="pane card p-4 shadow-sm d-none" style="max-width:540px">
+          <h5 class="fw-bold text-primary mb-3">Ký xác thực qua Email OTP</h5>
+          <div class="mb-2"><label class="form-label">ID nhân khẩu</label><input id="otpResId" type="number" class="form-control" /></div>
+          <div class="mb-2"><label class="form-label">Email tài khoản</label><input id="otpEmail" type="email" class="form-control" value="{{ user.email }}" /></div>
+          <button type="button" class="btn btn-outline-primary mb-3" onclick="sendOtp()">Gửi mã OTP</button>
+          <div id="otpHint" class="small text-warning mb-2"></div>
+          <div class="mb-2"><label class="form-label">Mã OTP</label><input id="otpCode" class="form-control" /></div>
+          <button type="button" class="btn btn-success" onclick="verifyOtp()">Xác nhận ký</button>
+        </div>
+
+        {% if user.role == 'ADMIN' %}
+        <!-- Cấp tài khoản -->
+        <div id="p-users" class="pane card p-4 shadow-sm d-none">
+          <h5 class="fw-bold text-primary mb-3">Tạo tài khoản cho Trường học / Tổ dân phố</h5>
+          <form class="row g-2 mb-4" onsubmit="handleCreateUser(event)">
+            <div class="col-md-3"><input name="unit_name" class="form-control" placeholder="Tên trường / tổ" required /></div>
+            <div class="col-md-3"><input name="email" type="email" class="form-control" placeholder="Email đăng nhập" required /></div>
+            <div class="col-md-2"><input name="password" class="form-control" value="123456" required /></div>
+            <div class="col-md-2">
+              <select name="role" class="form-select">
+                <option value="TRUONG_MN">Trường MN</option>
+                <option value="TRUONG_TH">Trường TH</option>
+                <option value="TRUONG_THCS">Trường THCS</option>
+                <option value="DIEU_TRA_VIEN">Điều tra viên</option>
+                <option value="ADMIN">ADMIN</option>
+              </select>
+            </div>
+            <div class="col-md-2"><button class="btn btn-primary w-100">Tạo TK</button></div>
+          </form>
+          <table class="table table-sm table-bordered">
+            <thead><tr><th>ID</th><th>Đơn vị</th><th>Email</th><th>Vai trò</th><th>Phạm vi</th></tr></thead>
+            <tbody id="usersBody"></tbody>
+          </table>
+        </div>
+
+        <!-- Kế thừa năm học -->
+        <div id="p-rollover" class="pane card p-4 shadow-sm d-none" style="max-width:540px">
+          <h5 class="fw-bold text-primary mb-3">Kế thừa dữ liệu & chuyển lớp sang năm học mới</h5>
+          <form onsubmit="handleRollover(event)">
+            <div class="mb-2"><label class="form-label">Từ năm học</label><input name="from_year_label" class="form-control" value="2026-2027" /></div>
+            <div class="mb-2"><label class="form-label">Sang năm học</label><input name="to_year_label" class="form-control" value="2027-2028" /></div>
+            <div class="mb-3"><label class="form-label">Năm dương lịch tính tuổi</label><input type="number" name="to_year_num" class="form-control" value="2027" /></div>
+            <button class="btn btn-warning">Thực hiện kế thừa</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function showPane(id, btn) {
+      document.querySelectorAll(".pane").forEach(p => p.classList.add("d-none"));
+      document.getElementById(id).classList.remove("d-none");
+      document.querySelectorAll(".list-group-item").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      if (id === "p-stats") loadStats();
+      if (id === "p-users") loadUsers();
+    }
+
+    async function handleLogout() {
+      await fetch("/api/logout", { method: "POST" });
+      location.reload();
+    }
+
+    async function loadStats() {
+      const namHoc = document.getElementById("statNamHoc").value || "2026-2027";
+      const year = document.getElementById("statYear").value || "2026";
+      document.getElementById("btnExportExcel").href = `/api/export/nd20.xlsx?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`;
+      const res = await fetch(`/api/stats/nd20?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`);
+      const data = await res.json();
+      document.getElementById("statSummary").textContent = `Năm học: ${data.nam_hoc} | Năm tính tuổi: ${data.year} | Tổng bản ghi: ${data.total_records}`;
+      document.getElementById("statsBody").innerHTML = data.items.map(it => `
+        <tr>
+          <td>${it.code}</td>
+          <td>${it.name}</td>
+          <td class="text-end">${it.total}</td>
+          <td class="text-end">${it.reached}</td>
+          <td class="text-end fw-bold">${it.rate}%</td>
+          <td>${it.target}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function handleImport(e) {
+      e.preventDefault();
+      const res = await fetch("/api/import-excel", { method: "POST", body: new FormData(e.target) });
+      const data = await res.json();
+      const box = document.getElementById("importMsg");
+      box.textContent = data.message || data.detail || "Hoàn tất";
+      box.classList.remove("d-none");
+      loadStats();
+    }
+
+    async function handleAddResident(e) {
+      e.preventDefault();
+      const res = await fetch("/api/residents", { method: "POST", body: new FormData(e.target) });
+      const data = await res.json();
+      alert(data.message || data.detail || "Đã lưu");
+      if (res.ok) e.target.reset();
+    }
+
+    async function sendOtp() {
+      const fd = new FormData();
+      fd.append("email", document.getElementById("otpEmail").value);
+      const res = await fetch("/api/otp/send", { method: "POST", body: fd });
+      const data = await res.json();
+      alert(data.message || data.detail);
+      if (data.dev_otp) document.getElementById("otpHint").textContent = "OTP thử nghiệm: " + data.dev_otp;
+    }
+
+    async function verifyOtp() {
+      const fd = new FormData();
+      fd.append("resident_id", document.getElementById("otpResId").value);
+      fd.append("email", document.getElementById("otpEmail").value);
+      fd.append("otp_code", document.getElementById("otpCode").value);
+      const res = await fetch("/api/otp/sign", { method: "POST", body: fd });
+      const data = await res.json();
+      alert(data.message || data.detail);
+    }
+
+    async function loadUsers() {
+      const el = document.getElementById("usersBody");
+      if (!el) return;
+      const res = await fetch("/api/users");
+      const list = await res.json();
+      el.innerHTML = list.map(u => `<tr><td>${u.id}</td><td>${u.unit_name}</td><td>${u.email}</td><td>${u.role}</td><td>${u.scope}</td></tr>`).join("");
+    }
+
+    async function handleCreateUser(e) {
+      e.preventDefault();
+      const res = await fetch("/api/users", { method: "POST", body: new FormData(e.target) });
+      const data = await res.json();
+      alert(data.message || data.detail);
+      if (res.ok) { e.target.reset(); loadUsers(); }
+    }
+
+    async function handleRollover(e) {
+      e.preventDefault();
+      const res = await fetch("/api/rollover", { method: "POST", body: new FormData(e.target) });
+      const data = await res.json();
+      alert(data.message || data.detail);
+    }
+
+    loadStats();
+  </script>
+{% endif %}
+</body>
+</html>
