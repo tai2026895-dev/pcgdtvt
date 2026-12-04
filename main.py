@@ -2,6 +2,7 @@ import hashlib
 import io
 import os
 import random
+import re
 import smtplib
 from datetime import datetime
 from email.message import EmailMessage
@@ -17,7 +18,6 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./pcgd_phuong.db")
-# Render / Heroku sometimes use postgres:// which SQLAlchemy 2.x prefers as postgresql://
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
@@ -78,32 +78,38 @@ def hash_password(raw: str) -> str:
 
 
 def init_db():
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
     try:
-        admin_email = os.getenv("ADMIN_EMAIL", "admin.phuong@lamdong.edu.vn")
-        admin_pass = os.getenv("ADMIN_PASSWORD", "Admin@2026")
-        existing = db.query(UserAccount).filter(UserAccount.email == admin_email).first()
-        if not existing:
-            db.add(
-                UserAccount(
-                    unit_name="UBND Phường / Ban Chỉ Đạo PCGD",
-                    email=admin_email,
-                    password_hash=hash_password(admin_pass),
-                    role="ADMIN",
-                    scope="Toàn Phường",
+        Base.metadata.create_all(bind=engine)
+        db = SessionLocal()
+        try:
+            admin_email = os.getenv("ADMIN_EMAIL", "admin.phuong@lamdong.edu.vn")
+            admin_pass = os.getenv("ADMIN_PASSWORD", "Admin@2026")
+            existing = db.query(UserAccount).filter(UserAccount.email == admin_email).first()
+            if not existing:
+                db.add(
+                    UserAccount(
+                        unit_name="UBND Phường / Ban Chỉ Đạo PCGD",
+                        email=admin_email,
+                        password_hash=hash_password(admin_pass),
+                        role="ADMIN",
+                        scope="Toàn Phường",
+                    )
                 )
-            )
-            db.commit()
-    finally:
-        db.close()
+                db.commit()
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"Warning: Database initialization failed at startup: {e}")
 
-
-init_db()
 
 app = FastAPI(title="Hệ thống Quản lý PCGD-XMC Cấp Phường (Cloud)")
 app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, same_site="lax")
 templates = Jinja2Templates(directory="templates")
+
+
+@app.on_event("startup")
+def on_startup():
+    init_db()
 
 
 def get_current_user(request: Request) -> Optional[dict]:
@@ -113,9 +119,7 @@ def get_current_user(request: Request) -> Optional[dict]:
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
     user = get_current_user(request)
-    if not user:
-        return templates.TemplateResponse("index.html", {"request": request, "user": None})
-    return templates.TemplateResponse("index.html", {"request": request, "user": user})
+    return templates.TemplateResponse(request=request, name="index.html", context={"user": user})
 
 
 @app.post("/api/login")
@@ -286,14 +290,16 @@ async def import_excel(
 
     def pick(row, keys, default=""):
         for k in keys:
-            if k in row and str(row[k]).strip() != "":
-                return str(row[k]).strip()
+            val = getattr(row, k, None) if hasattr(row, '_fields') else row.get(k)
+            if val is not None and str(val).strip() != "":
+                return str(val).strip()
         return default
 
     records = []
-    for _, row in df.iterrows():
-        ho_ten = pick(row, ["Họ và tên đối tượng", "Họ và tên", "Họ tên"])
-        ns_raw = pick(row, ["Năm sinh", "Nam sinh"])
+    for row in df.itertuples(index=False):
+        row_dict = row._asdict()
+        ho_ten = pick(row_dict, ["Họ và tên đối tượng", "Họ và tên", "Họ tên"])
+        ns_raw = pick(row_dict, ["Năm sinh", "Nam sinh"])
         if not ho_ten or not ns_raw:
             continue
         try:
@@ -305,30 +311,30 @@ async def import_excel(
 
         records.append(
             Resident(
-                nam_hoc=pick(row, ["Năm học"], nam_hoc or "2026-2027"),
-                ma_nhan_khau=pick(row, ["Mã nhân khẩu", "Mã định danh"]),
-                so_phieu=pick(row, ["Số phiếu"]),
-                to_dan_pho=pick(row, ["KP/Thôn/Ấp/Tổ", "Tổ dân phố", "Tổ"]),
-                dia_chi=pick(row, ["Địa chỉ"]),
-                chu_ho=pick(row, ["Chủ hộ", "Họ và tên chủ hộ"]),
-                dien_thoai=pick(row, ["Điện thoại"]),
-                dien_cu_tru=pick(row, ["Diện cư trú"], "Thường trú"),
+                nam_hoc=pick(row_dict, ["Năm học"], nam_hoc or "2026-2027"),
+                ma_nhan_khau=pick(row_dict, ["Mã nhân khẩu", "Mã định danh"]),
+                so_phieu=pick(row_dict, ["Số phiếu"]),
+                to_dan_pho=pick(row_dict, ["KP/Thôn/Ấp/Tổ", "Tổ dân phố", "Tổ"]),
+                dia_chi=pick(row_dict, ["Địa chỉ"]),
+                chu_ho=pick(row_dict, ["Chủ hộ", "Họ và tên chủ hộ"]),
+                dien_thoai=pick(row_dict, ["Điện thoại"]),
+                dien_cu_tru=pick(row_dict, ["Diện cư trú"], "Thường trú"),
                 ho_ten=ho_ten,
-                quan_he=pick(row, ["Quan hệ với chủ hộ", "QH chủ hộ"]),
-                ngay_sinh=pick(row, ["Ngày sinh"]),
+                quan_he=pick(row_dict, ["Quan hệ với chủ hộ", "QH chủ hộ"]),
+                ngay_sinh=pick(row_dict, ["Ngày sinh"]),
                 nam_sinh=nam_sinh,
-                gioi_tinh=pick(row, ["Giới tính"]),
-                dan_toc_ton_giao=pick(row, ["Dân tộc / Tôn giáo", "Dân tộc"], "Kinh / Không"),
-                cccd=pick(row, ["CCCD", "Mã định danh (CCCD)"]),
-                nguoi_do_dau=pick(row, ["Cha, mẹ, người đỡ đầu"]),
-                ten_lop=pick(row, ["Tên lớp đang học", "Lớp đang học"]),
-                ten_truong=pick(row, ["Tên trường - Huyện", "Tên trường"]),
-                trinh_do_tn=pick(row, ["Trình độ tốt nghiệp", "Tốt nghiệp"], "Chưa"),
-                trang_thai_hoc=pick(row, ["Trạng thái học tập", "Trạng thái"], "Đang học"),
-                tinh_trang_mu_chu=pick(row, ["Tình trạng mù chữ", "Mù chữ"], "Không"),
-                khuyet_tat=pick(row, ["Khuyết tật"]),
-                bien_dong=pick(row, ["Biến động", "Chuyển đến/đi/chết"]),
-                ghi_chu=pick(row, ["Ghi chú"]),
+                gioi_tinh=pick(row_dict, ["Giới tính"]),
+                dan_toc_ton_giao=pick(row_dict, ["Dân tộc / Tôn giáo", "Dân tộc"], "Kinh / Không"),
+                cccd=pick(row_dict, ["CCCD", "Mã định danh (CCCD)"]),
+                nguoi_do_dau=pick(row_dict, ["Cha, mẹ, người đỡ đầu"]),
+                ten_lop=pick(row_dict, ["Tên lớp đang học", "Lớp đang học"]),
+                ten_truong=pick(row_dict, ["Tên trường - Huyện", "Tên trường"]),
+                trinh_do_tn=pick(row_dict, ["Trình độ tốt nghiệp", "Tốt nghiệp"], "Chưa"),
+                trang_thai_hoc=pick(row_dict, ["Trạng thái học tập", "Trạng thái"], "Đang học"),
+                tinh_trang_mu_chu=pick(row_dict, ["Tình trạng mù chữ", "Mù chữ"], "Không"),
+                khuyet_tat=pick(row_dict, ["Khuyết tật"]),
+                bien_dong=pick(row_dict, ["Biến động", "Chuyển đến/đi/chết"]),
+                ghi_chu=pick(row_dict, ["Ghi chú"]),
             )
         )
 
@@ -436,12 +442,14 @@ def rollover_year(
             next_tn = tn
             next_status = status
 
-            # Tách số lớp nếu có (ví dụ "Lớp 5A", "9", "Lớp 10B2")
-            digits = "".join(ch for ch in lop if ch.isdigit())
-            if digits and status in {"Đang học", "Hoàn thành"}:
-                cls_num = int(digits)
+            # Sử dụng Regex để nhận diện chính xác số lớp
+            match = re.search(r"\b(\d{1,2})\b", lop) or re.search(r"(\d{1,2})", lop)
+            if match and status in {"Đang học", "Hoàn thành"}:
+                cls_num = int(match.group(1))
                 if 1 <= cls_num < 12:
-                    next_lop = lop.replace(str(cls_num), str(cls_num + 1), 1)
+                    next_lop = re.sub(r"\b" + str(cls_num) + r"\b", str(cls_num + 1), lop, count=1)
+                    if next_lop == lop:
+                        next_lop = lop.replace(str(cls_num), str(cls_num + 1), 1)
                     if cls_num == 5 and next_tn == "Chưa":
                         next_tn = "Tiểu học"
                     elif cls_num == 9 and next_tn in {"Chưa", "Tiểu học"}:
@@ -492,8 +500,6 @@ def get_stats_nd20(year: int = 2026, nam_hoc: str = "2026-2027"):
     db = SessionLocal()
     try:
         rows = db.query(Resident).filter(Resident.nam_hoc == nam_hoc).all()
-        if not rows:
-            rows = db.query(Resident).all()
 
         c5_tot = c5_class = c5_done = 0
         c6_tot = c6_g1 = 0
@@ -505,7 +511,7 @@ def get_stats_nd20(year: int = 2026, nam_hoc: str = "2026-2027"):
 
         for r in rows:
             age = year - int(r.nam_sinh)
-            lop = (r.ten_lop or "").lower()
+            lop = (r.ten_lop or "").lower().strip()
             tn = (r.trinh_do_tn or "").strip()
             st = (r.trang_thai_hoc or "").strip()
             mc = (r.tinh_trang_mu_chu or "").strip()
@@ -519,7 +525,9 @@ def get_stats_nd20(year: int = 2026, nam_hoc: str = "2026-2027"):
 
             if age == 6:
                 c6_tot += 1
-                if st == "Đang học" and ("1" in lop):
+                # Kiểm tra chính xác Lớp 1 (tránh đếm nhầm 10, 11, 12)
+                cls_match = re.search(r"\b1\b", lop) or re.search(r"lớp\s*1\b", lop)
+                if st == "Đang học" and cls_match:
                     c6_g1 += 1
 
             if age == 11:
