@@ -9,6 +9,26 @@
   <style>
     body { background: #f4f6f9; font-family: "Segoe UI", Roboto, sans-serif; }
     .top-bar { background: #1f4e78; color: #fff; }
+    .sheet-table-wrap { max-height: 540px; overflow: auto; border: 1px solid #dee2e6; background: #fff; }
+    .sheet-table { font-size: 0.85rem; margin-bottom: 0; border-collapse: separate; border-spacing: 0; }
+    .sheet-table thead th { position: sticky; top: 0; z-index: 3; background: #1f4e78; color: #fff; white-space: nowrap; }
+    .sheet-table thead tr.filter-row th { top: 36px; z-index: 2; background: #eef3f8; color: #111; padding: 4px; }
+    .sheet-table td { white-space: nowrap; padding: 3px 6px; vertical-align: middle; }
+    .cell-input {
+      min-width: 110px;
+      width: 100%;
+      border: 1px solid #ced4da;
+      border-radius: 3px;
+      padding: 2px 6px;
+      font-size: 0.83rem;
+      background: #fff;
+      color: #111;
+    }
+    .cell-input:focus { outline: none; border-color: #1f4e78; background: #fffdf2; }
+    .cell-input.sm { min-width: 65px; }
+    .cell-input.md { min-width: 140px; }
+    .cell-input.lg { min-width: 210px; }
+    .blank-top-row td { background: #f8f9fa; height: 24px; }
   </style>
 </head>
 <body>
@@ -61,31 +81,97 @@
     </div>
   </nav>
 
-  <div class="container-fluid py-4">
+  <div class="container-fluid py-3">
     <div class="row g-3">
       <div class="col-md-3 col-lg-2">
         <div class="list-group shadow-sm">
-          <button class="list-group-item list-group-item-action active" onclick="showPane('p-stats', this)">Thống kê NĐ 20</button>
-          <button class="list-group-item list-group-item-action" onclick="showPane('p-import', this)">Upload Excel/CSV</button>
-          <button class="list-group-item list-group-item-action" onclick="showPane('p-add', this)">Nhập đối tượng</button>
-          <button class="list-group-item list-group-item-action" onclick="showPane('p-otp', this)">Ký xác thực OTP</button>
+          <button class="list-group-item list-group-item-action active" onclick="showPane('p-list', this)"><i class="bi bi-table me-1"></i> Danh sách & Sửa nhanh</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-stats', this)"><i class="bi bi-bar-chart-line me-1"></i> Thống kê NĐ 20 & Biểu mẫu</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-import', this)"><i class="bi bi-file-earmark-excel me-1"></i> Upload Excel / Phiếu 2 mặt</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-add', this)"><i class="bi bi-person-plus me-1"></i> Nhập đối tượng</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-otp', this)"><i class="bi bi-shield-check me-1"></i> Ký xác thực OTP</button>
           {% if user.role == 'ADMIN' %}
-          <button class="list-group-item list-group-item-action" onclick="showPane('p-users', this)">Cấp tài khoản</button>
-          <button class="list-group-item list-group-item-action" onclick="showPane('p-rollover', this)">Kế thừa năm học</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-users', this)"><i class="bi bi-people me-1"></i> Cấp tài khoản</button>
+          <button class="list-group-item list-group-item-action" onclick="showPane('p-rollover', this)"><i class="bi bi-arrow-repeat me-1"></i> Kế thừa năm học</button>
           {% endif %}
         </div>
       </div>
 
       <div class="col-md-9 col-lg-10">
-        <!-- Thống kê NĐ 20 -->
-        <div id="p-stats" class="pane card p-4 shadow-sm">
+        <!-- DANH SÁCH ĐỐI TƯỢNG GIỐNG DANHSACH_NHANKHAU + SỬA TRỰC TIẾP + CHÈN DÒNG CÙNG HỘ -->
+        <div id="p-list" class="pane card p-3 shadow-sm">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h5 class="fw-bold text-primary mb-0">Danh sách nhân khẩu (Định dạng chuẩn & Sửa trực tiếp trong ô)</h5>
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+              <input id="listNamHoc" class="form-control form-control-sm" style="width:120px" value="2026-2027" placeholder="Năm học" />
+              <input id="listSearch" class="form-control form-control-sm" style="width:200px" placeholder="Tìm nhanh tên, số phiếu, lớp..." oninput="applyLocalFilters()" />
+              <button class="btn btn-sm btn-primary" onclick="loadResidents()"><i class="bi bi-arrow-clockwise"></i> Tải lại</button>
+              <button class="btn btn-sm btn-outline-success" onclick="insertBlankRow()"><i class="bi bi-plus-circle"></i> Chèn dòng mới</button>
+              <a class="btn btn-sm btn-outline-dark" id="btnExportPhieu2Mat" href="/api/export/phieu-2mat.xlsx?nam_hoc=2026-2027"><i class="bi bi-file-earmark-spreadsheet"></i> Xuất Phiếu 2 mặt</a>
+              <button class="btn btn-sm btn-secondary" onclick="closeEditingState()"><i class="bi bi-x-circle"></i> Đóng</button>
+            </div>
+          </div>
+          <div class="small text-muted mb-2" id="listSummary">Dòng 1 để trống chuẩn bảng biểu; gõ vào từng ô lọc bên dưới để lọc dữ liệu; bấm "Chèn dòng cùng hộ" để thêm thành viên chung hộ/số phiếu.</div>
+
+          <div class="sheet-table-wrap">
+            <table class="table table-bordered sheet-table" id="residentsTable">
+              <thead>
+                <tr>
+                  <th>TT</th>
+                  <th>Số phiếu</th>
+                  <th>Họ đệm</th>
+                  <th>Tên</th>
+                  <th>Ngày</th>
+                  <th>Tháng</th>
+                  <th>Năm sinh</th>
+                  <th>Giới tính</th>
+                  <th>Dân tộc</th>
+                  <th>Tôn giáo</th>
+                  <th>Chủ hộ</th>
+                  <th>Địa chỉ / Tổ</th>
+                  <th>Lớp học</th>
+                  <th>Tên trường</th>
+                  <th>Bậc TN</th>
+                  <th>Trạng thái</th>
+                  <th>Ghi chú</th>
+                  <th>Thao tác (Lưu / Sửa / Đóng)</th>
+                </tr>
+                <tr class="filter-row">
+                  <th></th>
+                  <th><input class="form-control form-control-sm" data-col="so_phieu" placeholder="Lọc phiếu" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ho_dem" placeholder="Lọc họ đệm" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ten" placeholder="Lọc tên" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ngay" placeholder="Ngày" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="thang" placeholder="Tháng" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="nam_sinh" placeholder="Năm sinh" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="gioi_tinh" placeholder="Giới tính" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="dan_toc" placeholder="Dân tộc" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ton_giao" placeholder="Tôn giáo" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="chu_ho" placeholder="Lọc chủ hộ" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="dia_chi_to" placeholder="Lọc địa chỉ/tổ" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ten_lop" placeholder="Lọc lớp" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ten_truong" placeholder="Lọc trường" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="trinh_do_tn" placeholder="Bậc TN" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="trang_thai_hoc" placeholder="Trạng thái" oninput="applyLocalFilters()" /></th>
+                  <th><input class="form-control form-control-sm" data-col="ghi_chu" placeholder="Ghi chú" oninput="applyLocalFilters()" /></th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="residentsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Thống kê NĐ 20 & Biểu mẫu -->
+        <div id="p-stats" class="pane card p-4 shadow-sm d-none">
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-            <h5 class="fw-bold text-primary mb-0">Bảng thống kê theo Nghị định 20/2014/NĐ-CP</h5>
-            <div class="d-flex gap-2">
+            <h5 class="fw-bold text-primary mb-0">Bảng thống kê theo Nghị định 20/2014/NĐ-CP & Các biểu mẫu</h5>
+            <div class="d-flex flex-wrap gap-2">
               <input id="statNamHoc" class="form-control form-control-sm" style="width:130px" value="2026-2027" />
               <input id="statYear" type="number" class="form-control form-control-sm" style="width:95px" value="2026" />
               <button class="btn btn-sm btn-primary" onclick="loadStats()">Tính lại</button>
-              <a class="btn btn-sm btn-success" id="btnExportExcel" href="/api/export/nd20.xlsx?year=2026&nam_hoc=2026-2027">Xuất Excel</a>
+              <a class="btn btn-sm btn-success" id="btnExportExcel" href="/api/export/nd20.xlsx?year=2026&nam_hoc=2026-2027"><i class="bi bi-download"></i> Xuất Excel Thống kê (NĐ20 / MN-01 / TH-01 / THCS-01)</a>
+              <a class="btn btn-sm btn-outline-primary" id="btnExportForm2" href="/api/export/phieu-2mat.xlsx?nam_hoc=2026-2027"><i class="bi bi-file-earmark-text"></i> Xuất Phiếu 2 mặt</a>
             </div>
           </div>
           <div class="text-muted small mb-2" id="statSummary"></div>
@@ -99,23 +185,55 @@
           </div>
         </div>
 
-        <!-- Upload Excel/CSV -->
+        <!-- Upload Excel/CSV & Phiếu 2 mặt -->
         <div id="p-import" class="pane card p-4 shadow-sm d-none">
-          <h5 class="fw-bold text-primary mb-3">Upload file Excel (.xlsx/.xls) hoặc CSV</h5>
-          <form onsubmit="handleImport(event)">
+          <h5 class="fw-bold text-primary mb-3">Upload file Excel (.xlsx/.xls), CSV hoặc Phiếu điều tra 2 mặt</h5>
+          <form onsubmit="handleImport(event)" class="mb-4">
             <div class="row g-3 mb-3">
               <div class="col-md-3">
                 <label class="form-label">Năm học</label>
                 <input type="text" name="nam_hoc" class="form-control" value="2026-2027" />
               </div>
-              <div class="col-md-9">
-                <label class="form-label">Chọn tệp dữ liệu</label>
+              <div class="col-md-3">
+                <label class="form-label">Tên sheet (nếu có nhiều sheet)</label>
+                <input type="text" name="sheet_name" class="form-control" placeholder="Mặc định: NhanKhau" />
+              </div>
+              <div class="col-md-6">
+                <label class="form-label">Chọn tệp dữ liệu (.xlsx, .xls, .csv)</label>
                 <input type="file" name="file" accept=".xlsx,.xls,.csv" class="form-control" required />
               </div>
             </div>
-            <button type="submit" class="btn btn-primary">Tải lên & Nhập dữ liệu</button>
+            <button type="submit" class="btn btn-primary"><i class="bi bi-upload"></i> Tải lên & Nhập dữ liệu</button>
           </form>
+
+          <hr />
+          <h6 class="fw-bold text-secondary mb-2">Hoặc nhập trực tiếp từ file Phiếu điều tra 2 mặt (.xls/.xlsx)</h6>
+          <form onsubmit="handleImportForm2(event)">
+            <div class="row g-2 align-items-end">
+              <div class="col-md-3">
+                <label class="form-label">Năm học</label>
+                <input type="text" name="nam_hoc" class="form-control" value="2026-2027" />
+              </div>
+              <div class="col-md-6">
+                <label class="form-label">Chọn file Phiếu điều tra 2 mặt</label>
+                <input type="file" name="file" accept=".xls,.xlsx" class="form-control" required />
+              </div>
+              <div class="col-md-3">
+                <button type="submit" class="btn btn-outline-primary w-100">Nhập Phiếu 2 mặt</button>
+              </div>
+            </div>
+          </form>
+
           <div id="importMsg" class="alert alert-info mt-3 d-none"></div>
+          <div id="importPreviewWrap" class="table-responsive mt-3 d-none">
+            <h6 class="fw-bold">Kết quả xem trước các bản ghi vừa tải lên:</h6>
+            <table class="table table-sm table-bordered">
+              <thead class="table-light">
+                <tr><th>Họ tên</th><th>Năm sinh</th><th>Giới tính</th><th>Số phiếu</th><th>Chủ hộ</th><th>Lớp</th><th>Tổ/KP</th></tr>
+              </thead>
+              <tbody id="importPreviewBody"></tbody>
+            </table>
+          </div>
         </div>
 
         <!-- Nhập 1 đối tượng đầy đủ -->
@@ -204,11 +322,14 @@
   </div>
 
   <script>
+    let allResidents = [];
+
     function showPane(id, btn) {
       document.querySelectorAll(".pane").forEach(p => p.classList.add("d-none"));
       document.getElementById(id).classList.remove("d-none");
       document.querySelectorAll(".list-group-item").forEach(b => b.classList.remove("active"));
       if (btn) btn.classList.add("active");
+      if (id === "p-list") loadResidents();
       if (id === "p-stats") loadStats();
       if (id === "p-users") loadUsers();
     }
@@ -222,41 +343,285 @@
       }
     }
 
+    function escapeHtml(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    async function loadResidents() {
+      const namHoc = document.getElementById("listNamHoc")?.value || "2026-2027";
+      const exportLink = document.getElementById("btnExportPhieu2Mat");
+      if (exportLink) exportLink.href = `/api/export/phieu-2mat.xlsx?nam_hoc=${encodeURIComponent(namHoc)}`;
+      try {
+        const res = await fetch(`/api/residents?nam_hoc=${encodeURIComponent(namHoc)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        allResidents = data.items || [];
+        renderResidentsTable(allResidents);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function renderResidentsTable(rows) {
+      const tbody = document.getElementById("residentsBody");
+      if (!tbody) return;
+
+      // Dòng trên cùng để trống theo yêu cầu
+      let html = `<tr class="blank-top-row"><td colspan="18"></td></tr>`;
+
+      rows.forEach((r, i) => {
+        const rowId = r.id || `tmp_${i}`;
+        html += `<tr data-id="${escapeHtml(r.id || "")}">
+          <td class="text-center fw-bold">${i + 1}</td>
+          <td><input class="cell-input sm" data-field="so_phieu" value="${escapeHtml(r.so_phieu)}" title="${escapeHtml(r.so_phieu)}" /></td>
+          <td><input class="cell-input md" data-field="ho_dem" value="${escapeHtml(r.ho_dem)}" title="${escapeHtml(r.ho_dem)}" /></td>
+          <td><input class="cell-input sm" data-field="ten" value="${escapeHtml(r.ten)}" title="${escapeHtml(r.ten)}" /></td>
+          <td><input class="cell-input sm" data-field="ngay" value="${escapeHtml(r.ngay)}" title="${escapeHtml(r.ngay)}" /></td>
+          <td><input class="cell-input sm" data-field="thang" value="${escapeHtml(r.thang)}" title="${escapeHtml(r.thang)}" /></td>
+          <td><input class="cell-input sm" type="number" data-field="nam_sinh" value="${escapeHtml(r.nam_sinh)}" title="${escapeHtml(r.nam_sinh)}" /></td>
+          <td><input class="cell-input sm" data-field="gioi_tinh" value="${escapeHtml(r.gioi_tinh)}" title="${escapeHtml(r.gioi_tinh)}" /></td>
+          <td><input class="cell-input sm" data-field="dan_toc" value="${escapeHtml(r.dan_toc)}" title="${escapeHtml(r.dan_toc)}" /></td>
+          <td><input class="cell-input sm" data-field="ton_giao" value="${escapeHtml(r.ton_giao)}" title="${escapeHtml(r.ton_giao)}" /></td>
+          <td><input class="cell-input md" data-field="chu_ho" value="${escapeHtml(r.chu_ho)}" title="${escapeHtml(r.chu_ho)}" /></td>
+          <td><input class="cell-input lg" data-field="dia_chi" value="${escapeHtml(r.dia_chi)}" title="${escapeHtml(r.dia_chi)}" /></td>
+          <td><input class="cell-input sm" data-field="ten_lop" value="${escapeHtml(r.ten_lop)}" title="${escapeHtml(r.ten_lop)}" /></td>
+          <td><input class="cell-input md" data-field="ten_truong" value="${escapeHtml(r.ten_truong)}" title="${escapeHtml(r.ten_truong)}" /></td>
+          <td><input class="cell-input sm" data-field="trinh_do_tn" value="${escapeHtml(r.trinh_do_tn)}" title="${escapeHtml(r.trinh_do_tn)}" /></td>
+          <td><input class="cell-input sm" data-field="trang_thai_hoc" value="${escapeHtml(r.trang_thai_hoc)}" title="${escapeHtml(r.trang_thai_hoc)}" /></td>
+          <td><input class="cell-input md" data-field="ghi_chu" value="${escapeHtml(r.ghi_chu)}" title="${escapeHtml(r.ghi_chu)}" /></td>
+          <td class="text-nowrap">
+            <button type="button" class="btn btn-xs btn-success py-0 px-1" onclick="saveRow(this)" title="Lưu">Lưu</button>
+            <button type="button" class="btn btn-xs btn-primary py-0 px-1" onclick="insertSameHousehold(this)" title="Chèn thêm thành viên cùng hộ">+Hộ</button>
+            <button type="button" class="btn btn-xs btn-secondary py-0 px-1" onclick="closeRowEdit(this)" title="Đóng">Đóng</button>
+          </td>
+        </tr>`;
+      });
+
+      tbody.innerHTML = html;
+      const sumEl = document.getElementById("listSummary");
+      if (sumEl) sumEl.textContent = `Hiển thị ${rows.length} bản ghi | Dòng đầu tiên để trống | Có thể sửa trực tiếp trên từng ô và bấm Lưu để cập nhật thống kê NĐ 20.`;
+    }
+
+    function applyLocalFilters() {
+      const q = (document.getElementById("listSearch")?.value || "").trim().toLowerCase();
+      const filterInputs = Array.from(document.querySelectorAll(".filter-row input[data-col]"));
+      const activeFilters = filterInputs
+        .map(inp => ({ col: inp.dataset.col, val: inp.value.trim().toLowerCase() }))
+        .filter(f => f.val !== "");
+
+      const filtered = allResidents.filter(r => {
+        if (q) {
+          const blob = `${r.ho_ten} ${r.so_phieu} ${r.chu_ho} ${r.dia_chi} ${r.to_dan_pho} ${r.ten_lop} ${r.ten_truong} ${r.nam_sinh}`.toLowerCase();
+          if (!blob.includes(q)) return false;
+        }
+        for (const f of activeFilters) {
+          if (f.col === "dia_chi_to") {
+            const addr = `${r.dia_chi} ${r.to_dan_pho}`.toLowerCase();
+            if (!addr.includes(f.val)) return false;
+          } else {
+            const cellVal = String(r[f.col] ?? "").toLowerCase();
+            if (!cellVal.includes(f.val)) return false;
+          }
+        }
+        return true;
+      });
+      renderResidentsTable(filtered);
+    }
+
+    function insertBlankRow(prefill = {}) {
+      const tbody = document.getElementById("residentsBody");
+      const namHoc = document.getElementById("listNamHoc")?.value || "2026-2027";
+      const tr = document.createElement("tr");
+      tr.dataset.id = "";
+      tr.className = "table-warning";
+      tr.innerHTML = `
+        <td class="text-center fw-bold">+</td>
+        <td><input class="cell-input sm" data-field="so_phieu" value="${escapeHtml(prefill.so_phieu || "")}" /></td>
+        <td><input class="cell-input md" data-field="ho_dem" value="${escapeHtml(prefill.ho_dem || "")}" placeholder="Họ đệm" /></td>
+        <td><input class="cell-input sm" data-field="ten" value="${escapeHtml(prefill.ten || "")}" placeholder="Tên" /></td>
+        <td><input class="cell-input sm" data-field="ngay" value="${escapeHtml(prefill.ngay || "")}" placeholder="DD" /></td>
+        <td><input class="cell-input sm" data-field="thang" value="${escapeHtml(prefill.thang || "")}" placeholder="MM" /></td>
+        <td><input class="cell-input sm" type="number" data-field="nam_sinh" value="${escapeHtml(prefill.nam_sinh || "2020")}" /></td>
+        <td><input class="cell-input sm" data-field="gioi_tinh" value="${escapeHtml(prefill.gioi_tinh || "Nam")}" /></td>
+        <td><input class="cell-input sm" data-field="dan_toc" value="${escapeHtml(prefill.dan_toc || "Kinh")}" /></td>
+        <td><input class="cell-input sm" data-field="ton_giao" value="${escapeHtml(prefill.ton_giao || "Không")}" /></td>
+        <td><input class="cell-input md" data-field="chu_ho" value="${escapeHtml(prefill.chu_ho || "")}" /></td>
+        <td><input class="cell-input lg" data-field="dia_chi" value="${escapeHtml(prefill.dia_chi || "")}" /></td>
+        <td><input class="cell-input sm" data-field="ten_lop" value="${escapeHtml(prefill.ten_lop || "")}" /></td>
+        <td><input class="cell-input md" data-field="ten_truong" value="${escapeHtml(prefill.ten_truong || "")}" /></td>
+        <td><input class="cell-input sm" data-field="trinh_do_tn" value="${escapeHtml(prefill.trinh_do_tn || "Chưa")}" /></td>
+        <td><input class="cell-input sm" data-field="trang_thai_hoc" value="${escapeHtml(prefill.trang_thai_hoc || "Đang học")}" /></td>
+        <td><input class="cell-input md" data-field="ghi_chu" value="${escapeHtml(prefill.ghi_chu || "")}" /></td>
+        <td class="text-nowrap">
+          <button type="button" class="btn btn-xs btn-success py-0 px-1" onclick="saveRow(this)">Lưu</button>
+          <button type="button" class="btn btn-xs btn-secondary py-0 px-1" onclick="closeRowEdit(this)">Đóng</button>
+        </td>
+      `;
+      tr.dataset.namHoc = namHoc;
+      if (tbody.children.length > 1) {
+        tbody.insertBefore(tr, tbody.children[1]);
+      } else {
+        tbody.appendChild(tr);
+      }
+    }
+
+    function insertSameHousehold(btn) {
+      const tr = btn.closest("tr");
+      const getVal = f => tr.querySelector(`[data-field="${f}"]`)?.value || "";
+      insertBlankRow({
+        so_phieu: getVal("so_phieu"),
+        chu_ho: getVal("chu_ho"),
+        dia_chi: getVal("dia_chi"),
+        dan_toc: getVal("dan_toc") || "Kinh",
+        ton_giao: getVal("ton_giao") || "Không",
+      });
+    }
+
+    function closeRowEdit(btn) {
+      if (!btn) {
+        loadResidents();
+        return;
+      }
+      const tr = btn.closest("tr");
+      if (!tr.dataset.id) {
+        tr.remove();
+      } else {
+        loadResidents();
+      }
+    }
+
+    async function saveRow(btn) {
+      const tr = btn.closest("tr");
+      const id = tr.dataset.id;
+      const getVal = f => (tr.querySelector(`[data-field="${f}"]`)?.value || "").trim();
+      const ngay = getVal("ngay");
+      const thang = getVal("thang");
+      const namSinh = parseInt(getVal("nam_sinh"), 10);
+      const hoDem = getVal("ho_dem");
+      const ten = getVal("ten");
+      const hoTen = `${hoDem} ${ten}`.trim();
+      const danToc = getVal("dan_toc") || "Kinh";
+      const tonGiao = getVal("ton_giao") || "Không";
+      const ngaySinhStr = (ngay && thang && namSinh) ? `${ngay.padStart(2,"0")}/${thang.padStart(2,"0")}/${namSinh}` : (namSinh ? `01/01/${namSinh}` : "");
+
+      const payload = {
+        nam_hoc: tr.dataset.namHoc || document.getElementById("listNamHoc")?.value || "2026-2027",
+        so_phieu: getVal("so_phieu"),
+        ho_dem: hoDem,
+        ten: ten,
+        ho_ten: hoTen,
+        ngay_sinh: ngaySinhStr,
+        nam_sinh: namSinh,
+        gioi_tinh: getVal("gioi_tinh") || "Nam",
+        dan_toc_ton_giao: `${danToc} / ${tonGiao}`,
+        chu_ho: getVal("chu_ho"),
+        dia_chi: getVal("dia_chi"),
+        ten_lop: getVal("ten_lop"),
+        ten_truong: getVal("ten_truong"),
+        trinh_do_tn: getVal("trinh_do_tn") || "Chưa",
+        trang_thai_hoc: getVal("trang_thai_hoc") || "Đang học",
+        ghi_chu: getVal("ghi_chu"),
+      };
+
+      try {
+        if (id) {
+          const res = await fetch(`/api/residents/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          alert(data.message || data.detail || "Đã lưu thay đổi");
+        } else {
+          const fd = new FormData();
+          Object.entries(payload).forEach(([k, v]) => fd.append(k, String(v ?? "")));
+          const res = await fetch("/api/residents", { method: "POST", body: fd });
+          const data = await res.json();
+          alert(data.message || data.detail || "Đã thêm dòng mới");
+        }
+        await loadResidents();
+        await loadStats();
+      } catch (err) {
+        alert("Lỗi khi lưu dữ liệu!");
+      }
+    }
+
     async function loadStats() {
-      const namHoc = document.getElementById("statNamHoc").value || "2026-2027";
-      const year = document.getElementById("statYear").value || "2026";
-      document.getElementById("btnExportExcel").href = `/api/export/nd20.xlsx?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`;
+      const namHoc = document.getElementById("statNamHoc")?.value || "2026-2027";
+      const year = document.getElementById("statYear")?.value || "2026";
+      const expEl = document.getElementById("btnExportExcel");
+      const exp2El = document.getElementById("btnExportForm2");
+      if (expEl) expEl.href = `/api/export/nd20.xlsx?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`;
+      if (exp2El) exp2El.href = `/api/export/phieu-2mat.xlsx?nam_hoc=${encodeURIComponent(namHoc)}`;
       try {
         const res = await fetch(`/api/stats/nd20?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`);
         if (!res.ok) throw new Error("Server error");
         const data = await res.json();
-        document.getElementById("statSummary").textContent = `Năm học: ${data.nam_hoc} | Năm tính tuổi: ${data.year} | Tổng bản ghi: ${data.total_records}`;
-        document.getElementById("statsBody").innerHTML = data.items.map(it => `
-          <tr>
-            <td>${it.code}</td>
-            <td>${it.name}</td>
-            <td class="text-end">${it.total}</td>
-            <td class="text-end">${it.reached}</td>
-            <td class="text-end fw-bold">${it.rate}%</td>
-            <td>${it.target}</td>
-          </tr>
-        `).join("");
+        const sumEl = document.getElementById("statSummary");
+        const bodyEl = document.getElementById("statsBody");
+        if (sumEl) sumEl.textContent = `Năm học: ${data.nam_hoc} | Năm tính tuổi: ${data.year} | Tổng bản ghi: ${data.total_records}`;
+        if (bodyEl) {
+          bodyEl.innerHTML = data.items.map(it => `
+            <tr>
+              <td>${escapeHtml(it.code)}</td>
+              <td>${escapeHtml(it.name)}</td>
+              <td class="text-end">${it.total}</td>
+              <td class="text-end">${it.reached}</td>
+              <td class="text-end fw-bold">${it.rate}%</td>
+              <td>${escapeHtml(it.target)}</td>
+            </tr>
+          `).join("");
+        }
       } catch (err) {
-        document.getElementById("statSummary").textContent = "Không thể tải dữ liệu thống kê từ server.";
+        const sumEl = document.getElementById("statSummary");
+        if (sumEl) sumEl.textContent = "Không thể tải dữ liệu thống kê từ server.";
       }
     }
 
     async function handleImport(e) {
       e.preventDefault();
       const box = document.getElementById("importMsg");
+      const prevWrap = document.getElementById("importPreviewWrap");
+      const prevBody = document.getElementById("importPreviewBody");
       try {
         const res = await fetch("/api/import-excel", { method: "POST", body: new FormData(e.target) });
         const data = await res.json();
         box.textContent = data.message || data.detail || "Hoàn tất";
         box.classList.remove("d-none");
-        loadStats();
+        if (data.preview && data.preview.length > 0 && prevWrap && prevBody) {
+          prevWrap.classList.remove("d-none");
+          prevBody.innerHTML = data.preview.map(p => `
+            <tr>
+              <td>${escapeHtml(p.ho_ten)}</td>
+              <td>${escapeHtml(p.nam_sinh)}</td>
+              <td>${escapeHtml(p.gioi_tinh)}</td>
+              <td>${escapeHtml(p.so_phieu)}</td>
+              <td>${escapeHtml(p.chu_ho)}</td>
+              <td>${escapeHtml(p.ten_lop)}</td>
+              <td>${escapeHtml(p.to_dan_pho)}</td>
+            </tr>
+          `).join("");
+        }
+        await loadStats();
+        await loadResidents();
       } catch (err) {
         box.textContent = "Lỗi upload hoặc xử lý file từ phía server.";
+        box.classList.remove("d-none");
+      }
+    }
+
+    async function handleImportForm2(e) {
+      e.preventDefault();
+      const box = document.getElementById("importMsg");
+      try {
+        const res = await fetch("/api/import-phieu-2mat", { method: "POST", body: new FormData(e.target) });
+        const data = await res.json();
+        box.textContent = data.message || data.detail || "Hoàn tất";
+        box.classList.remove("d-none");
+        await loadStats();
+        await loadResidents();
+      } catch (err) {
+        box.textContent = "Lỗi nhập Phiếu điều tra 2 mặt.";
         box.classList.remove("d-none");
       }
     }
@@ -267,7 +632,11 @@
         const res = await fetch("/api/residents", { method: "POST", body: new FormData(e.target) });
         const data = await res.json();
         alert(data.message || data.detail || "Đã lưu");
-        if (res.ok) e.target.reset();
+        if (res.ok) {
+          e.target.reset();
+          await loadStats();
+          await loadResidents();
+        }
       } catch (err) {
         alert("Lỗi kết nối khi lưu đối tượng!");
       }
@@ -336,6 +705,7 @@
       }
     }
 
+    loadResidents();
     loadStats();
   </script>
 {% endif %}
