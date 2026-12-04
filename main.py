@@ -27,11 +27,22 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+class SchoolUnit(Base):
+    __tablename__ = "schools"
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(40), unique=True, nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    level_type = Column(String(50), default="PHỔ CẬP")
+    assigned_to = Column(String(120), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class OrganizationUnit(Base):
     __tablename__ = "organizations"
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(150), unique=True, nullable=False, index=True)
     code = Column(String(50), default="")
+    school_code = Column(String(40), default="")
     description = Column(String(255), default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -42,9 +53,10 @@ class UserAccount(Base):
     unit_name = Column(String(200), nullable=False)
     email = Column(String(200), unique=True, nullable=False, index=True)
     password_hash = Column(String(128), nullable=False)
-    role = Column(String(50), nullable=False, default="TO_TRUONG")
+    role = Column(String(50), nullable=False, default="TRUONG")
     scope = Column(String(150), default="")
     assigned_to = Column(String(150), default="")
+    school_code = Column(String(40), default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -55,12 +67,13 @@ class Resident(Base):
     ma_nhan_khau = Column(String(50), default="")
     so_phieu = Column(String(50), default="", index=True)
     to_dan_pho = Column(String(100), default="", index=True)
+    school_code = Column(String(40), default="", index=True)
+    school_name = Column(String(200), default="")
     dia_chi = Column(String(255), default="")
     chu_ho = Column(String(150), default="", index=True)
     dien_thoai = Column(String(50), default="")
     dien_cu_tru = Column(String(50), default="Thường trú")
     ho_ten = Column(String(150), nullable=False, index=True)
-    quan_he = Column(String(80), default="")
     ngay_sinh = Column(String(30), default="")
     nam_sinh = Column(Integer, nullable=False, index=True)
     gioi_tinh = Column(String(20), default="Nam")
@@ -144,6 +157,50 @@ def infer_illiteracy_level(tinh_trang: str, trinh_do_vh: str = "", muc_explicit:
     return 0
 
 
+def ensure_organization_exists(db, raw_to: Any, school_code: str = "") -> str:
+    norm = normalize_to_name(raw_to)
+    if not norm or norm == "Chưa phân tổ":
+        return "Chưa phân tổ"
+    existing = db.query(OrganizationUnit).filter(OrganizationUnit.name == norm).first()
+    if not existing:
+        m = re.search(r"(\d+)", norm)
+        code = f"T{int(m.group(1)):02d}" if m else re.sub(r"\W+", "_", norm.upper())[:20]
+        db.add(
+            OrganizationUnit(
+                name=norm,
+                code=code,
+                school_code=clean_text(school_code),
+                description=f"{norm} - Tự động bổ sung từ dữ liệu",
+            )
+        )
+        db.flush()
+    return norm
+
+
+def ensure_school_exists(db, school_code: Any, school_name: Any = "", assigned_to: str = "") -> tuple[str, str]:
+    sc = clean_text(school_code).upper()
+    sn = clean_text(school_name)
+    if not sc and not sn:
+        return "", ""
+    if not sc and sn:
+        sc = re.sub(r"[^A-Z0-9]+", "_", sn.upper()).strip("_")[:24]
+    existing = db.query(SchoolUnit).filter(SchoolUnit.code == sc).first()
+    if not existing:
+        db.add(
+            SchoolUnit(
+                code=sc,
+                name=sn or f"Trường {sc}",
+                level_type="PHỔ CẬP",
+                assigned_to=clean_text(assigned_to),
+            )
+        )
+        db.flush()
+    elif sn and existing.name != sn:
+        existing.name = sn
+        db.flush()
+    return sc, (sn or existing.name)
+
+
 def resident_to_dict(r: Resident, idx: int = 0) -> Dict[str, Any]:
     return {
         "stt": idx,
@@ -152,6 +209,8 @@ def resident_to_dict(r: Resident, idx: int = 0) -> Dict[str, Any]:
         "ma_nhan_khau": r.ma_nhan_khau,
         "so_phieu": r.so_phieu,
         "to_dan_pho": normalize_to_name(r.to_dan_pho),
+        "school_code": r.school_code or "",
+        "school_name": r.school_name or r.ten_truong or "",
         "dia_chi": r.dia_chi,
         "chu_ho": r.chu_ho,
         "dien_thoai": r.dien_thoai,
@@ -165,7 +224,7 @@ def resident_to_dict(r: Resident, idx: int = 0) -> Dict[str, Any]:
         "dan_toc_ton_giao": r.dan_toc_ton_giao or f"{r.dan_toc or 'Kinh'} / {r.ton_giao or 'Không'}",
         "trinh_do_vh": r.trinh_do_vh,
         "ten_lop": r.ten_lop,
-        "ten_truong": r.ten_truong,
+        "ten_truong": r.ten_truong or r.school_name or "",
         "trinh_do_tn": r.trinh_do_tn,
         "nam_tot_nghiep": r.nam_tot_nghiep,
         "trang_thai_hoc": r.trang_thai_hoc,
@@ -180,36 +239,58 @@ def init_db():
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
+        # 1. Tạo trước 20 Tổ
         if db.query(OrganizationUnit).count() == 0:
-            for i in range(1, 23):
+            for i in range(1, 21):
                 db.add(
                     OrganizationUnit(
                         name=f"Tổ {i}",
                         code=f"T{i:02d}",
-                        description=f"Tổ dân phố {i} - Phường 2 Bảo Lộc, Lâm Đồng",
+                        school_code=f"TR{((i - 1) // 2) + 1:02d}",
+                        description=f"Tổ {i} - Phường 2 Bảo Lộc, Lâm Đồng",
                     )
                 )
+
+        # 2. Tạo mã và danh sách 10 trường học (tên trường có thể cập nhật/bổ sung sau)
+        if db.query(SchoolUnit).count() == 0:
+            for idx in range(1, 11):
+                sc = f"P2BL-TR{idx:02d}"
+                db.add(
+                    SchoolUnit(
+                        code=sc,
+                        name=f"Trường học số {idx} (Chờ cập nhật tên)",
+                        level_type="PCGD - XMC",
+                        assigned_to=f"Tổ {(idx * 2) - 1} - Tổ {idx * 2}",
+                    )
+                )
+
+        # 3. Tài khoản Quản trị cấp Phường + 10 tài khoản cho 10 trường học
         if db.query(UserAccount).count() == 0:
-            db.add_all(
-                [
-                    UserAccount(
-                        unit_name="Ban Chỉ đạo PCGD-XMC Phường 2 Bảo Lộc",
-                        email="admin@phuong2baoloc.edu.vn",
-                        password_hash=hash_password("123456"),
-                        role="ADMIN",
-                        scope="ALL",
-                        assigned_to="",
-                    ),
-                    UserAccount(
-                        unit_name="Tổ trưởng / Cán bộ địa bàn",
-                        email="to1@phuong2baoloc.edu.vn",
-                        password_hash=hash_password("123456"),
-                        role="TO_TRUONG",
-                        scope="TO",
-                        assigned_to="Tổ 1",
-                    ),
-                ]
+            db.add(
+                UserAccount(
+                    unit_name="Quản trị PCGD-XMC Cấp Phường (Phường 2 Bảo Lộc)",
+                    email="admin@phuong2baoloc.edu.vn",
+                    password_hash=hash_password("123456"),
+                    role="ADMIN",
+                    scope="ALL",
+                    assigned_to="",
+                    school_code="PHUONG2",
+                )
             )
+            for idx in range(1, 11):
+                sc = f"P2BL-TR{idx:02d}"
+                to_phu_trach = f"Tổ {(idx * 2) - 1}"
+                db.add(
+                    UserAccount(
+                        unit_name=f"Trường học số {idx} (Mã: {sc})",
+                        email=f"truong{idx:02d}@phuong2baoloc.edu.vn",
+                        password_hash=hash_password("123456"),
+                        role="TRUONG",
+                        scope=sc,
+                        assigned_to=to_phu_trach,
+                        school_code=sc,
+                    )
+                )
         db.commit()
     finally:
         db.close()
@@ -232,7 +313,7 @@ def get_current_user(request: Request) -> Optional[dict]:
 
 
 def is_admin(user: Optional[dict]) -> bool:
-    return bool(user) and str(user.get("role", "")).upper() in {"ADMIN", "BAN_CHI_DAO"}
+    return bool(user) and str(user.get("role", "")).upper() in {"ADMIN", "PHUONG", "BAN_CHI_DAO"}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -255,6 +336,7 @@ def login(request: Request, email: str = Form(...), password: str = Form(...)):
             "role": u.role,
             "scope": u.scope,
             "assigned_to": normalize_to_name(u.assigned_to) if u.assigned_to else "",
+            "school_code": u.school_code or "",
         }
         return {"ok": True, "user": request.session["user"]}
     finally:
@@ -267,12 +349,22 @@ def logout(request: Request):
     return {"ok": True}
 
 
+# --- QUẢN TRỊ TỔ, TRƯỜNG & TÀI KHOẢN ---
 @app.get("/api/organizations")
 def list_organizations():
     db = SessionLocal()
     try:
         orgs = db.query(OrganizationUnit).order_by(OrganizationUnit.id.asc()).all()
-        items = [{"id": o.id, "name": normalize_to_name(o.name), "code": o.code, "description": o.description} for o in orgs]
+        items = [
+            {
+                "id": o.id,
+                "name": normalize_to_name(o.name),
+                "code": o.code,
+                "school_code": o.school_code or "",
+                "description": o.description or "",
+            }
+            for o in orgs
+        ]
         return {"ok": True, "items": items}
     finally:
         db.close()
@@ -283,33 +375,214 @@ def create_organization(
     request: Request,
     name: str = Form(...),
     code: str = Form(""),
+    school_code: str = Form(""),
     description: str = Form(""),
 ):
     user = get_current_user(request)
-    if not is_admin(user):
-        return JSONResponse({"ok": False, "message": "Chỉ tài khoản Ban Chỉ đạo mới được thêm đơn vị/tổ."}, status_code=403)
+    if user and not is_admin(user):
+        return JSONResponse({"ok": False, "message": "Chỉ tài khoản Quản trị cấp Phường mới được tạo tổ mới."}, status_code=403)
     norm_name = normalize_to_name(name)
-    if not norm_name:
-        return JSONResponse({"ok": False, "message": "Tên đơn vị không được để trống."}, status_code=400)
+    if not norm_name or norm_name == "Chưa phân tổ":
+        return JSONResponse({"ok": False, "message": "Tên tổ không hợp lệ."}, status_code=400)
     db = SessionLocal()
     try:
-        exists = db.query(OrganizationUnit).filter(OrganizationUnit.name == norm_name).first()
-        if exists:
-            return JSONResponse({"ok": False, "message": f"Đơn vị '{norm_name}' đã tồn tại."}, status_code=400)
-        org = OrganizationUnit(name=norm_name, code=clean_text(code), description=clean_text(description))
+        if db.query(OrganizationUnit).filter(OrganizationUnit.name == norm_name).first():
+            return JSONResponse({"ok": False, "message": f"'{norm_name}' đã tồn tại."}, status_code=400)
+        org = OrganizationUnit(
+            name=norm_name,
+            code=clean_text(code) or norm_name.upper().replace(" ", "_"),
+            school_code=clean_text(school_code).upper(),
+            description=clean_text(description),
+        )
         db.add(org)
         db.commit()
         db.refresh(org)
-        return {"ok": True, "item": {"id": org.id, "name": org.name, "code": org.code, "description": org.description}}
+        return {"ok": True, "item": {"id": org.id, "name": org.name, "code": org.code, "school_code": org.school_code, "description": org.description}}
     finally:
         db.close()
 
 
+@app.get("/api/schools")
+def list_schools():
+    db = SessionLocal()
+    try:
+        rows = db.query(SchoolUnit).order_by(SchoolUnit.id.asc()).all()
+        items = [
+            {
+                "id": s.id,
+                "code": s.code,
+                "name": s.name,
+                "level_type": s.level_type,
+                "assigned_to": s.assigned_to,
+            }
+            for s in rows
+        ]
+        return {"ok": True, "items": items}
+    finally:
+        db.close()
+
+
+@app.post("/api/schools")
+def upsert_school(
+    request: Request,
+    code: str = Form(...),
+    name: str = Form(...),
+    level_type: str = Form("PCGD - XMC"),
+    assigned_to: str = Form(""),
+):
+    user = get_current_user(request)
+    if user and not is_admin(user):
+        return JSONResponse({"ok": False, "message": "Chỉ Quản trị cấp Phường mới được cập nhật mã/tên trường."}, status_code=403)
+    sc = clean_text(code).upper()
+    sn = clean_text(name)
+    if not sc or not sn:
+        return JSONResponse({"ok": False, "message": "Vui lòng nhập đầy đủ Mã trường và Tên trường."}, status_code=400)
+    db = SessionLocal()
+    try:
+        sc_norm, sn_norm = ensure_school_exists(db, sc, sn, assigned_to)
+        db.commit()
+        s = db.query(SchoolUnit).filter(SchoolUnit.code == sc_norm).first()
+        if s:
+            s.level_type = clean_text(level_type) or s.level_type
+            if clean_text(assigned_to):
+                s.assigned_to = clean_text(assigned_to)
+            db.commit()
+        return {"ok": True, "item": {"code": sc_norm, "name": sn_norm, "assigned_to": assigned_to}}
+    finally:
+        db.close()
+
+
+@app.get("/api/users")
+def list_users(request: Request):
+    user = get_current_user(request)
+    if not user or not is_admin(user):
+        return JSONResponse({"ok": False, "message": "Yêu cầu quyền Quản trị cấp Phường."}, status_code=403)
+    db = SessionLocal()
+    try:
+        users = db.query(UserAccount).order_by(UserAccount.id.asc()).all()
+        return {
+            "ok": True,
+            "items": [
+                {
+                    "id": u.id,
+                    "unit_name": u.unit_name,
+                    "email": u.email,
+                    "role": u.role,
+                    "scope": u.scope,
+                    "assigned_to": u.assigned_to,
+                    "school_code": u.school_code,
+                }
+                for u in users
+            ],
+        }
+    finally:
+        db.close()
+
+
+@app.post("/api/users")
+def create_user(
+    request: Request,
+    unit_name: str = Form(...),
+    email: str = Form(...),
+    password: str = Form("123456"),
+    role: str = Form("TRUONG"),
+    school_code: str = Form(""),
+    assigned_to: str = Form(""),
+):
+    user = get_current_user(request)
+    if user and not is_admin(user):
+        return JSONResponse({"ok": False, "message": "Chỉ Quản trị cấp Phường mới được tạo tài khoản."}, status_code=403)
+    em = clean_text(email).lower()
+    un = clean_text(unit_name)
+    if not em or not un:
+        return JSONResponse({"ok": False, "message": "Vui lòng nhập Tên đơn vị/trường và Email."}, status_code=400)
+    db = SessionLocal()
+    try:
+        if db.query(UserAccount).filter(UserAccount.email == em).first():
+            return JSONResponse({"ok": False, "message": "Email tài khoản đã tồn tại."}, status_code=400)
+        sc = clean_text(school_code).upper()
+        if sc:
+            ensure_school_exists(db, sc, un, assigned_to)
+        to_norm = ensure_organization_exists(db, assigned_to, sc) if clean_text(assigned_to) else ""
+        acc = UserAccount(
+            unit_name=un,
+            email=em,
+            password_hash=hash_password(password or "123456"),
+            role=clean_text(role).upper() or "TRUONG",
+            scope=sc or to_norm,
+            assigned_to=to_norm,
+            school_code=sc,
+        )
+        db.add(acc)
+        db.commit()
+        return {"ok": True, "message": f"Đã tạo tài khoản {em} ({sc or 'Tổ'})"}
+    finally:
+        db.close()
+
+
+@app.post("/api/rollover")
+def rollover_year(
+    request: Request,
+    from_nam_hoc: str = Form("2026-2027"),
+    to_nam_hoc: str = Form("2027-2028"),
+):
+    user = get_current_user(request)
+    if user and not is_admin(user):
+        return JSONResponse({"ok": False, "message": "Chỉ Quản trị cấp Phường mới được chuyển năm học."}, status_code=403)
+    src_y = clean_text(from_nam_hoc)
+    dst_y = clean_text(to_nam_hoc)
+    if not src_y or not dst_y or src_y == dst_y:
+        return JSONResponse({"ok": False, "message": "Năm học nguồn và năm học đích không hợp lệ."}, status_code=400)
+    db = SessionLocal()
+    try:
+        src_rows = db.query(Resident).filter(Resident.nam_hoc == src_y, (Resident.is_deleted == 0) | (Resident.is_deleted.is_(None))).all()
+        copied = 0
+        for r in src_rows:
+            db.add(
+                Resident(
+                    nam_hoc=dst_y,
+                    ma_nhan_khau=r.ma_nhan_khau,
+                    so_phieu=r.so_phieu,
+                    to_dan_pho=r.to_dan_pho,
+                    school_code=r.school_code,
+                    school_name=r.school_name,
+                    dia_chi=r.dia_chi,
+                    chu_ho=r.chu_ho,
+                    dien_thoai=r.dien_thoai,
+                    dien_cu_tru=r.dien_cu_tru,
+                    ho_ten=r.ho_ten,
+                    ngay_sinh=r.ngay_sinh,
+                    nam_sinh=r.nam_sinh,
+                    gioi_tinh=r.gioi_tinh,
+                    dan_toc=r.dan_toc,
+                    ton_giao=r.ton_giao,
+                    dan_toc_ton_giao=r.dan_toc_ton_giao,
+                    trinh_do_vh=r.trinh_do_vh,
+                    ten_lop=r.ten_lop,
+                    ten_truong=r.ten_truong,
+                    trinh_do_tn=r.trinh_do_tn,
+                    nam_tot_nghiep=r.nam_tot_nghiep,
+                    trang_thai_hoc=r.trang_thai_hoc,
+                    tinh_trang_mu_chu=r.tinh_trang_mu_chu,
+                    mu_chu_muc=r.mu_chu_muc,
+                    ghi_chu=r.ghi_chu,
+                    is_deleted=0,
+                )
+            )
+            copied += 1
+        db.commit()
+        return {"ok": True, "copied": copied, "message": f"Đã sao chép {copied} nhân khẩu từ {src_y} sang {dst_y}."}
+    finally:
+        db.close()
+
+
+# --- QUẢN LÝ NHÂN KHẨU & NHẬP EXCEL (TỰ BỔ SUNG TỔ & MÃ/TÊN TRƯỜNG) ---
 @app.get("/api/residents")
 def list_residents(
     request: Request,
     nam_hoc: str = "2026-2027",
     to_dan_pho: str = "",
+    school_code: str = "",
     q: str = "",
     include_deleted: bool = False,
 ):
@@ -319,10 +592,16 @@ def list_residents(
         query = db.query(Resident).filter(Resident.nam_hoc == nam_hoc)
         if not include_deleted:
             query = query.filter((Resident.is_deleted == 0) | (Resident.is_deleted.is_(None)))
-        if user and not is_admin(user) and user.get("assigned_to"):
-            query = query.filter(Resident.to_dan_pho == user["assigned_to"])
-        elif clean_text(to_dan_pho) and clean_text(to_dan_pho).upper() != "ALL":
-            query = query.filter(Resident.to_dan_pho == normalize_to_name(to_dan_pho))
+        if user and not is_admin(user):
+            if user.get("school_code"):
+                query = query.filter(Resident.school_code == user["school_code"])
+            elif user.get("assigned_to"):
+                query = query.filter(Resident.to_dan_pho == user["assigned_to"])
+        else:
+            if clean_text(to_dan_pho) and clean_text(to_dan_pho).upper() != "ALL":
+                query = query.filter(Resident.to_dan_pho == normalize_to_name(to_dan_pho))
+            if clean_text(school_code) and clean_text(school_code).upper() != "ALL":
+                query = query.filter(Resident.school_code == clean_text(school_code).upper())
 
         rows = query.order_by(Resident.id.asc()).all()
         kw = clean_text(q).lower()
@@ -335,7 +614,8 @@ def list_residents(
                 or kw in (r.so_phieu or "").lower()
                 or kw in (r.dia_chi or "").lower()
                 or kw in (r.to_dan_pho or "").lower()
-                or kw in (r.tinh_trang_mu_chu or "").lower()
+                or kw in (r.school_code or "").lower()
+                or kw in (r.school_name or "").lower()
             ]
         items = [resident_to_dict(r, idx=i + 1) for i, r in enumerate(rows)]
         return {"ok": True, "total": len(items), "items": items}
@@ -345,7 +625,7 @@ def list_residents(
 
 @app.post("/api/residents")
 def add_resident(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)):
-    _ = get_current_user(request)
+    user = get_current_user(request)
     data = payload or {}
     ho_ten = clean_text(data.get("ho_ten"))
     if not ho_ten:
@@ -360,13 +640,22 @@ def add_resident(request: Request, payload: Optional[Dict[str, Any]] = Body(defa
     muc_explicit = parse_int_safe(data.get("mu_chu_muc"), 0)
     mu_chu_muc = infer_illiteracy_level(tinh_trang_mu_chu, trinh_do_vh, muc_explicit)
 
+    sc_raw = clean_text(data.get("school_code")) or (user.get("school_code", "") if user and not is_admin(user) else "")
+    sn_raw = clean_text(data.get("school_name")) or clean_text(data.get("ten_truong"))
+
     db = SessionLocal()
     try:
+        sc_norm, sn_norm = ensure_school_exists(db, sc_raw, sn_raw, clean_text(data.get("to_dan_pho")))
+        to_norm = ensure_organization_exists(db, data.get("to_dan_pho") or (user.get("assigned_to", "") if user and not is_admin(user) else ""), sc_norm)
+
         r = Resident(
             nam_hoc=clean_text(data.get("nam_hoc")) or "2026-2027",
             ma_nhan_khau=clean_text(data.get("ma_nhan_khau")),
             so_phieu=clean_text(data.get("so_phieu")),
-            to_dan_pho=normalize_to_name(data.get("to_dan_pho")),
+            to_dan_pho=to_norm,
+            school_code=sc_norm,
+            school_name=sn_norm,
+            ten_truong=sn_norm,
             dia_chi=clean_text(data.get("dia_chi")),
             chu_ho=clean_text(data.get("chu_ho")),
             dien_thoai=clean_text(data.get("dien_thoai")),
@@ -380,7 +669,6 @@ def add_resident(request: Request, payload: Optional[Dict[str, Any]] = Body(defa
             dan_toc_ton_giao=f"{dan_toc} / {ton_giao}",
             trinh_do_vh=trinh_do_vh,
             ten_lop=clean_text(data.get("ten_lop")),
-            ten_truong=clean_text(data.get("ten_truong")),
             trinh_do_tn=clean_text(data.get("trinh_do_tn")) or "Chưa",
             nam_tot_nghiep=clean_text(data.get("nam_tot_nghiep")),
             trang_thai_hoc=clean_text(data.get("trang_thai_hoc")) or "Đang học",
@@ -390,41 +678,6 @@ def add_resident(request: Request, payload: Optional[Dict[str, Any]] = Body(defa
             is_deleted=0,
         )
         db.add(r)
-        db.commit()
-        db.refresh(r)
-        return {"ok": True, "item": resident_to_dict(r)}
-    finally:
-        db.close()
-
-
-@app.put("/api/residents/{resident_id}")
-def update_resident(resident_id: int, payload: Dict[str, Any] = Body(...)):
-    db = SessionLocal()
-    try:
-        r = db.query(Resident).filter(Resident.id == resident_id).first()
-        if not r:
-            return JSONResponse({"ok": False, "message": "Không tìm thấy bản ghi."}, status_code=404)
-
-        editable_fields = [
-            "nam_hoc", "ma_nhan_khau", "so_phieu", "to_dan_pho", "dia_chi", "chu_ho",
-            "dien_thoai", "dien_cu_tru", "ho_ten", "ngay_sinh", "gioi_tinh", "dan_toc",
-            "ton_giao", "trinh_do_vh", "ten_lop", "ten_truong", "trinh_do_tn",
-            "nam_tot_nghiep", "trang_thai_hoc", "tinh_trang_mu_chu", "ghi_chu",
-        ]
-        for f in editable_fields:
-            if f in payload:
-                val = clean_text(payload[f])
-                if f == "to_dan_pho":
-                    val = normalize_to_name(val)
-                setattr(r, f, val)
-
-        if "nam_sinh" in payload:
-            r.nam_sinh = extract_birth_year(payload["nam_sinh"], default=r.nam_sinh or 2000)
-
-        r.dan_toc_ton_giao = f"{r.dan_toc or 'Kinh'} / {r.ton_giao or 'Không'}"
-        muc_explicit = parse_int_safe(payload.get("mu_chu_muc"), 0) if "mu_chu_muc" in payload else 0
-        r.mu_chu_muc = infer_illiteracy_level(r.tinh_trang_mu_chu, r.trinh_do_vh, muc_explicit)
-
         db.commit()
         db.refresh(r)
         return {"ok": True, "item": resident_to_dict(r)}
@@ -457,11 +710,10 @@ def bulk_soft_delete(payload: Dict[str, Any] = Body(...)):
         return JSONResponse({"ok": False, "message": "Chưa chọn bản ghi nào."}, status_code=400)
     db = SessionLocal()
     try:
-        now_str = datetime.utcnow().isoformat()
         cnt = (
             db.query(Resident)
             .filter(Resident.id.in_(ids))
-            .update({Resident.is_deleted: 1, Resident.deleted_at: now_str}, synchronize_session=False)
+            .update({Resident.is_deleted: 1, Resident.deleted_at: datetime.utcnow().isoformat()}, synchronize_session=False)
         )
         db.commit()
         return {"ok": True, "deleted": cnt}
@@ -469,39 +721,14 @@ def bulk_soft_delete(payload: Dict[str, Any] = Body(...)):
         db.close()
 
 
-@app.post("/api/residents/restore")
-def restore_residents(payload: Dict[str, Any] = Body(...)):
-    ids = [int(x) for x in (payload.get("ids") or []) if str(x).isdigit()]
-    if not ids:
-        return JSONResponse({"ok": False, "message": "Chưa chọn bản ghi khôi phục."}, status_code=400)
-    db = SessionLocal()
-    try:
-        cnt = (
-            db.query(Resident)
-            .filter(Resident.id.in_(ids))
-            .update({Resident.is_deleted: 0, Resident.deleted_at: ""}, synchronize_session=False)
-        )
-        db.commit()
-        return {"ok": True, "restored": cnt}
-    finally:
-        db.close()
-
-
-@app.post("/api/residents/permanent-delete")
-def permanent_delete_residents(payload: Dict[str, Any] = Body(...)):
-    ids = [int(x) for x in (payload.get("ids") or []) if str(x).isdigit()]
-    if not ids:
-        return JSONResponse({"ok": False, "message": "Chưa chọn bản ghi xóa vĩnh viễn."}, status_code=400)
-    db = SessionLocal()
-    try:
-        cnt = db.query(Resident).filter(Resident.id.in_(ids)).delete(synchronize_session=False)
-        db.commit()
-        return {"ok": True, "removed": cnt}
-    finally:
-        db.close()
-
-
-def parse_dataframe_to_residents(df: pd.DataFrame, default_nam_hoc: str, default_to: str = "") -> List[Resident]:
+def parse_dataframe_to_residents(
+    db,
+    df: pd.DataFrame,
+    default_nam_hoc: str,
+    default_to: str = "",
+    default_school_code: str = "",
+    default_school_name: str = "",
+) -> tuple[List[Resident], int]:
     col_map = {str(c).strip().lower(): c for c in df.columns}
 
     def pick(cands: List[str]) -> Optional[Any]:
@@ -524,20 +751,20 @@ def parse_dataframe_to_residents(df: pd.DataFrame, default_nam_hoc: str, default
     c_ton_giao = pick(["tôn giáo", "ton giao"])
     c_dt_tg = pick(["dân tộc / tôn giáo", "dân tộc/tôn giáo"])
     c_to = pick(["kp/thôn/ấp/tổ", "tổ dân phố", "to dan pho", "tổ", "thôn/xóm", "đơn vị"])
+    c_school_code = pick(["mã trường", "ma truong", "school_code"])
+    c_school_name = pick(["tên trường", "ten truong", "trường"])
     c_dia_chi = pick(["địa chỉ", "dia chi", "nơi cư trú"])
     c_chu_ho = pick(["chủ hộ", "chu ho", "họ tên chủ hộ"])
     c_so_phieu = pick(["số phiếu", "so phieu"])
-    c_dien_thoai = pick(["điện thoại", "dien thoai"])
-    c_dien_cu_tru = pick(["diện cư trú", "dien cu tru"])
     c_trinh_do_vh = pick(["trình độ văn hóa", "trinh do van hoa"])
     c_ten_lop = pick(["tên lớp", "lớp"])
-    c_ten_truong = pick(["tên trường", "trường"])
     c_trinh_do_tn = pick(["bậc tốt nghiệp", "trình độ tn", "tốt nghiệp"])
-    c_nam_tn = pick(["năm tốt nghiệp", "nam tot nghiep"])
     c_trang_thai_hoc = pick(["trạng thái học", "trang thai hoc"])
     c_mu_chu = pick(["tình trạng mù chữ", "mù chữ", "mu chu"])
 
+    added_orgs = set()
     out: List[Resident] = []
+
     for _, row in df.iterrows():
         ho_ten = clean_text(row[c_ho_ten]) if c_ho_ten else ""
         if not ho_ten:
@@ -559,14 +786,23 @@ def parse_dataframe_to_residents(df: pd.DataFrame, default_nam_hoc: str, default
         dan_toc = clean_text(row[c_dan_toc]) if c_dan_toc else ""
         ton_giao = clean_text(row[c_ton_giao]) if c_ton_giao else ""
         if not dan_toc and c_dt_tg:
-            raw_dt_tg = clean_text(row[c_dt_tg])
-            parts = [p.strip() for p in re.split(r"[/|]", raw_dt_tg) if p.strip()]
+            parts = [p.strip() for p in re.split(r"[/|]", clean_text(row[c_dt_tg])) if p.strip()]
             dan_toc = parts[0] if len(parts) >= 1 else "Kinh"
             ton_giao = parts[1] if len(parts) >= 2 else "Không"
         dan_toc = dan_toc or "Kinh"
         ton_giao = ton_giao or "Không"
 
-        to_val = clean_text(row[c_to]) if c_to else default_to
+        row_sc = clean_text(row[c_school_code]) if c_school_code else default_school_code
+        row_sn = clean_text(row[c_school_name]) if c_school_name else default_school_name
+        sc_norm, sn_norm = ensure_school_exists(db, row_sc, row_sn, clean_text(row[c_to]) if c_to else default_to)
+
+        raw_to = clean_text(row[c_to]) if c_to else default_to
+        before_cnt = db.query(OrganizationUnit).count()
+        to_norm = ensure_organization_exists(db, raw_to, sc_norm)
+        after_cnt = db.query(OrganizationUnit).count()
+        if after_cnt > before_cnt and to_norm != "Chưa phân tổ":
+            added_orgs.add(to_norm)
+
         tinh_trang_mu_chu = clean_text(row[c_mu_chu]) if c_mu_chu else "Không"
         trinh_do_vh = clean_text(row[c_trinh_do_vh]) if c_trinh_do_vh else ""
         mu_chu_muc = infer_illiteracy_level(tinh_trang_mu_chu, trinh_do_vh, 0)
@@ -575,11 +811,12 @@ def parse_dataframe_to_residents(df: pd.DataFrame, default_nam_hoc: str, default
             Resident(
                 nam_hoc=default_nam_hoc,
                 so_phieu=clean_text(row[c_so_phieu]) if c_so_phieu else "",
-                to_dan_pho=normalize_to_name(to_val),
+                to_dan_pho=to_norm,
+                school_code=sc_norm,
+                school_name=sn_norm,
+                ten_truong=sn_norm,
                 dia_chi=clean_text(row[c_dia_chi]) if c_dia_chi else "",
                 chu_ho=clean_text(row[c_chu_ho]) if c_chu_ho else "",
-                dien_thoai=clean_text(row[c_dien_thoai]) if c_dien_thoai else "",
-                dien_cu_tru=(clean_text(row[c_dien_cu_tru]) if c_dien_cu_tru else "") or "Thường trú",
                 ho_ten=ho_ten,
                 ngay_sinh=ngay_sinh,
                 nam_sinh=nam_sinh,
@@ -589,25 +826,27 @@ def parse_dataframe_to_residents(df: pd.DataFrame, default_nam_hoc: str, default
                 dan_toc_ton_giao=f"{dan_toc} / {ton_giao}",
                 trinh_do_vh=trinh_do_vh,
                 ten_lop=clean_text(row[c_ten_lop]) if c_ten_lop else "",
-                ten_truong=clean_text(row[c_ten_truong]) if c_ten_truong else "",
                 trinh_do_tn=(clean_text(row[c_trinh_do_tn]) if c_trinh_do_tn else "") or "Chưa",
-                nam_tot_nghiep=clean_text(row[c_nam_tn]) if c_nam_tn else "",
                 trang_thai_hoc=(clean_text(row[c_trang_thai_hoc]) if c_trang_thai_hoc else "") or "Đang học",
                 tinh_trang_mu_chu=tinh_trang_mu_chu or "Không",
                 mu_chu_muc=mu_chu_muc,
                 is_deleted=0,
             )
         )
-    return out
+    return out, len(added_orgs)
 
 
 @app.post("/api/import-excel")
 async def import_excel(
+    request: Request,
     file: UploadFile = File(...),
     nam_hoc: str = Form("2026-2027"),
     sheet_name: str = Form(""),
     to_dan_pho: str = Form(""),
+    school_code: str = Form(""),
+    school_name: str = Form(""),
 ):
+    user = get_current_user(request)
     content = await file.read()
     buf = io.BytesIO(content)
     try:
@@ -623,21 +862,34 @@ async def import_excel(
     except Exception as exc:
         return JSONResponse({"ok": False, "message": f"Không đọc được file: {exc}"}, status_code=400)
 
-    records = parse_dataframe_to_residents(df, default_nam_hoc=nam_hoc, default_to=to_dan_pho)
-    if not records:
-        return JSONResponse({"ok": False, "message": "Không tìm thấy dòng dữ liệu hợp lệ trong file."}, status_code=400)
-
+    eff_sc = clean_text(school_code) or (user.get("school_code", "") if user and not is_admin(user) else "")
     db = SessionLocal()
     try:
+        records, new_orgs_cnt = parse_dataframe_to_residents(
+            db,
+            df,
+            default_nam_hoc=nam_hoc,
+            default_to=to_dan_pho,
+            default_school_code=eff_sc,
+            default_school_name=school_name,
+        )
+        if not records:
+            return JSONResponse({"ok": False, "message": "Không tìm thấy dòng hợp lệ trong file."}, status_code=400)
         db.add_all(records)
         db.commit()
-        return {"ok": True, "imported": len(records)}
+        return {
+            "ok": True,
+            "imported": len(records),
+            "new_organizations": new_orgs_cnt,
+            "message": f"Đã nhập {len(records)} bản ghi (tự bổ sung {new_orgs_cnt} tổ mới).",
+        }
     finally:
         db.close()
 
 
-def compute_xmc_and_nd20_stats(rows: List[Resident], year: int = 2026, nam_hoc: str = "2026-2027") -> Dict[str, Any]:
-    active_rows = [r for r in rows if (r.is_deleted or 0) == 0]
+# --- BỘ THỐNG KÊ 5.1 ĐẾN 5.11 (CÓ 5.11A) ---
+def build_tables_5_1_to_5_11(rows: List[Resident], year: int = 2026) -> Dict[str, Any]:
+    active = [r for r in rows if (r.is_deleted or 0) == 0]
 
     def is_female(r: Resident) -> bool:
         return clean_text(r.gioi_tinh).lower() in {"nữ", "nu", "x", "female"}
@@ -651,268 +903,249 @@ def compute_xmc_and_nd20_stats(rows: List[Resident], year: int = 2026, nam_hoc: 
     def age_of(r: Resident) -> int:
         return year - int(r.nam_sinh or year)
 
-    def xmc_group_summary(grp: List[Resident]) -> Dict[str, Any]:
-        tot = len(grp)
-        female = sum(1 for x in grp if is_female(x))
-        dtts = sum(1 for x in grp if is_dtts(x))
-        female_dtts = sum(1 for x in grp if is_female(x) and is_dtts(x))
-
-        m1_rows = [x for x in grp if (x.mu_chu_muc or 0) == 1]
-        m2_rows = [x for x in grp if (x.mu_chu_muc or 0) == 2]
-        m1_tot = len(m1_rows)
-        m2_tot = len(m2_rows)
-
-        # Biết chữ mức 1: không mù chữ mức 1 (tức có thể biết chữ hoặc chỉ mù chữ mức 2)
-        lit_m1 = sum(1 for x in grp if (x.mu_chu_muc or 0) != 1)
-        # Biết chữ mức 2: không mù chữ mức 1 và mức 2
-        lit_m2 = sum(1 for x in grp if (x.mu_chu_muc or 0) == 0)
-
-        pct_m1 = round((lit_m1 / tot) * 100, 2) if tot else 100.0
-        pct_m2 = round((lit_m2 / tot) * 100, 2) if tot else 100.0
-        illit_rate = round(((m1_tot + m2_tot) / tot) * 100, 2) if tot else 0.0
-
-        return {
-            "total": tot,
-            "female": female,
-            "dtts": dtts,
-            "female_dtts": female_dtts,
-            "m1_total": m1_tot,
-            "m1_female": sum(1 for x in m1_rows if is_female(x)),
-            "m1_dtts": sum(1 for x in m1_rows if is_dtts(x)),
-            "m2_total": m2_tot,
-            "m2_female": sum(1 for x in m2_rows if is_female(x)),
-            "m2_dtts": sum(1 for x in m2_rows if is_dtts(x)),
-            "lit_m1": lit_m1,
-            "pct_lit_m1": pct_m1,
-            "lit_m2": lit_m2,
-            "pct_lit_m2": pct_m2,
-            "illiteracy_rate": illit_rate,
-        }
-
-    g15_25 = [r for r in active_rows if 15 <= age_of(r) <= 25]
-    g26_35 = [r for r in active_rows if 26 <= age_of(r) <= 35]
-    g15_35 = [r for r in active_rows if 15 <= age_of(r) <= 35]
-    g36_60 = [r for r in active_rows if 36 <= age_of(r) <= 60]
-    g15_60 = [r for r in active_rows if 15 <= age_of(r) <= 60]
-
-    s15_25 = xmc_group_summary(g15_25)
-    s26_35 = xmc_group_summary(g26_35)
-    s15_35 = xmc_group_summary(g15_35)
-    s36_60 = xmc_group_summary(g36_60)
-    s15_60 = xmc_group_summary(g15_60)
-
-    # Nhóm theo Tổ dân phố
-    to_buckets: Dict[str, List[Resident]] = {}
-    for r in active_rows:
-        t_name = normalize_to_name(r.to_dan_pho)
-        to_buckets.setdefault(t_name, []).append(r)
-
     def to_sort_key(name: str):
         m = re.search(r"(\d+)", name)
         return (0, int(m.group(1))) if m else (1, name)
 
-    by_to = []
-    for t_name in sorted(to_buckets.keys(), key=to_sort_key):
-        grp = to_buckets[t_name]
-        hh = len({clean_text(x.so_phieu) or f"{clean_text(x.chu_ho)}|{clean_text(x.dia_chi)}" for x in grp if clean_text(x.so_phieu) or clean_text(x.chu_ho) or clean_text(x.dia_chi)})
-        t_15_25 = xmc_group_summary([x for x in grp if 15 <= age_of(x) <= 25])
-        t_15_35 = xmc_group_summary([x for x in grp if 15 <= age_of(x) <= 35])
-        t_15_60 = xmc_group_summary([x for x in grp if 15 <= age_of(x) <= 60])
-        hoc_xmc = sum(1 for x in grp if 15 <= age_of(x) <= 60 and "học xmc" in clean_text(x.tinh_trang_mu_chu).lower())
-        cn_m2 = sum(1 for x in grp if 15 <= age_of(x) <= 60 and ("cn bc" in clean_text(x.tinh_trang_mu_chu).lower() or "công nhận" in clean_text(x.tinh_trang_mu_chu).lower()))
-        by_to.append(
-            {
-                "to_dan_pho": t_name,
-                "households": hh,
-                "people_all": len(grp),
-                "ds_15_25": t_15_25["total"],
-                "ds_15_35": t_15_35["total"],
-                "ds_15_60": t_15_60["total"],
-                "nu_15_60": t_15_60["female"],
-                "dtts_15_60": t_15_60["dtts"],
-                "m1_15_60": t_15_60["m1_total"],
-                "m1_nu": t_15_60["m1_female"],
-                "m1_dtts": t_15_60["m1_dtts"],
-                "m2_15_60": t_15_60["m2_total"],
-                "m2_nu": t_15_60["m2_female"],
-                "m2_dtts": t_15_60["m2_dtts"],
-                "pct_lit_m1_15_60": t_15_60["pct_lit_m1"],
-                "pct_lit_m2_15_60": t_15_60["pct_lit_m2"],
-                "hoc_xmc": hoc_xmc,
-                "cn_m2": cn_m2,
-            }
-        )
+    to_names = sorted({normalize_to_name(r.to_dan_pho) for r in active}, key=to_sort_key)
 
-    # Chỉ tiêu tiêu biểu NĐ 20/2014/NĐ-CP & XMC
-    c5_tot = sum(1 for r in active_rows if age_of(r) == 5)
-    c5_att = sum(1 for r in active_rows if age_of(r) == 5 and clean_text(r.trang_thai_hoc) == "Đang học")
+    # 5.1: Tình hình số liệu chống mù chữ 15-60 tuổi theo Tổ
+    t5_1 = []
+    for idx, t in enumerate(to_names, 1):
+        grp = [r for r in active if normalize_to_name(r.to_dan_pho) == t]
+        g15_25 = [r for r in grp if 15 <= age_of(r) <= 25]
+        g15_35 = [r for r in grp if 15 <= age_of(r) <= 35]
+        g15_60 = [r for r in grp if 15 <= age_of(r) <= 60]
+        t5_1.append({
+            "stt": idx, "don_vi": t,
+            "ds_all": len(grp), "nu_all": sum(1 for r in grp if is_female(r)), "dtts_all": sum(1 for r in grp if is_dtts(r)),
+            "ds_15_25": len(g15_25), "m1_15_25": sum(1 for r in g15_25 if (r.mu_chu_muc or 0) == 1), "m2_15_25": sum(1 for r in g15_25 if (r.mu_chu_muc or 0) == 2),
+            "ds_15_35": len(g15_35), "m1_15_35": sum(1 for r in g15_35 if (r.mu_chu_muc or 0) == 1), "m2_15_35": sum(1 for r in g15_35 if (r.mu_chu_muc or 0) == 2),
+            "ds_15_60": len(g15_60), "m1_15_60": sum(1 for r in g15_60 if (r.mu_chu_muc or 0) == 1), "m2_15_60": sum(1 for r in g15_60 if (r.mu_chu_muc or 0) == 2),
+        })
 
-    c6_14_tot = sum(1 for r in active_rows if 6 <= age_of(r) <= 14)
-    c6_14_att = sum(1 for r in active_rows if 6 <= age_of(r) <= 14 and clean_text(r.trang_thai_hoc) == "Đang học")
+    # 5.2: Kết quả xóa mù chữ theo từng độ tuổi 15 - 60 (Mẫu XMC-03)
+    t5_2 = []
+    for age in range(15, 61):
+        grp = [r for r in active if age_of(r) == age]
+        tot = len(grp)
+        m1 = sum(1 for r in grp if (r.mu_chu_muc or 0) == 1)
+        m2 = sum(1 for r in grp if (r.mu_chu_muc or 0) == 2)
+        biet_chu = sum(1 for r in grp if (r.mu_chu_muc or 0) == 0)
+        t5_2.append({
+            "do_tuoi": f"{age} tuổi",
+            "nam_sinh": year - age,
+            "tong_so": tot,
+            "nu": sum(1 for r in grp if is_female(r)),
+            "dtts": sum(1 for r in grp if is_dtts(r)),
+            "mu_chu_m1": m1,
+            "mu_chu_m2": m2,
+            "biet_chu": biet_chu,
+            "ty_le_biet_chu": round((biet_chu / tot) * 100, 2) if tot else 100.0,
+        })
 
-    c15_18_tot = sum(1 for r in active_rows if 15 <= age_of(r) <= 18)
-    c15_18_tn_thcs = sum(
-        1
-        for r in active_rows
-        if 15 <= age_of(r) <= 18 and clean_text(r.trinh_do_tn) in {"THCS", "THPT", "Nghề"}
-    )
+    # 5.3: Thống kê số người mù chữ theo nhóm tuổi (15-25, 26-35, 36-60, Cộng 15-60)
+    nhom_defs = [
+        ("15 - 25 tuổi", lambda a: 15 <= a <= 25),
+        ("26 - 35 tuổi", lambda a: 26 <= a <= 35),
+        ("36 - 60 tuổi", lambda a: 36 <= a <= 60),
+        ("Cộng (15 - 60 tuổi)", lambda a: 15 <= a <= 60),
+    ]
+    t5_3 = []
+    for label, pred in nhom_defs:
+        grp = [r for r in active if pred(age_of(r))]
+        tot = len(grp)
+        m1 = sum(1 for r in grp if (r.mu_chu_muc or 0) == 1)
+        m2 = sum(1 for r in grp if (r.mu_chu_muc or 0) == 2)
+        t5_3.append({
+            "nhom_tuoi": label,
+            "tong_so": tot,
+            "nu": sum(1 for r in grp if is_female(r)),
+            "dtts": sum(1 for r in grp if is_dtts(r)),
+            "m1_tong": m1,
+            "m1_nu": sum(1 for r in grp if (r.mu_chu_muc or 0) == 1 and is_female(r)),
+            "m1_dtts": sum(1 for r in grp if (r.mu_chu_muc or 0) == 1 and is_dtts(r)),
+            "m2_tong": m2,
+            "m2_nu": sum(1 for r in grp if (r.mu_chu_muc or 0) == 2 and is_female(r)),
+            "m2_dtts": sum(1 for r in grp if (r.mu_chu_muc or 0) == 2 and is_dtts(r)),
+            "ty_le_mu_chu": round(((m1 + m2) / tot) * 100, 2) if tot else 0.0,
+        })
 
-    def pct(a: int, b: int) -> float:
-        return round((a / b) * 100, 2) if b else 100.0
-
-    total_households = len(
+    # 5.4: Danh sách người mù chữ (Mẫu 3. PCCMC)
+    t5_4 = [
         {
-            clean_text(r.so_phieu) or f"{clean_text(r.chu_ho)}|{clean_text(r.dia_chi)}"
-            for r in active_rows
-            if clean_text(r.so_phieu) or clean_text(r.chu_ho) or clean_text(r.dia_chi)
+            "stt": i + 1,
+            "ho_ten": r.ho_ten,
+            "nam_sinh": r.nam_sinh,
+            "gioi_tinh": r.gioi_tinh,
+            "dan_toc": r.dan_toc,
+            "trinh_do_vh": r.trinh_do_vh,
+            "tinh_trang_mu_chu": r.tinh_trang_mu_chu,
+            "to_dan_pho": normalize_to_name(r.to_dan_pho),
+            "dia_chi": r.dia_chi,
+            "chu_ho": r.chu_ho,
+            "so_phieu": r.so_phieu,
         }
-    )
+        for i, r in enumerate([x for x in active if 15 <= age_of(x) <= 60 and (x.mu_chu_muc or 0) in (1, 2)])
+    ]
+
+    # 5.5 & 5.6: Hiện trạng mù chữ Mức 1 & Mức 2 theo Tổ (Mẫu 1. PCCMC)
+    def build_muc_table(level: int):
+        res = []
+        for idx, t in enumerate(to_names, 1):
+            grp = [r for r in active if normalize_to_name(r.to_dan_pho) == t]
+            for rng_key, lo, hi in [("15_25", 15, 25), ("15_35", 15, 35), ("15_60", 15, 60)]:
+                pass
+            g15_25 = [r for r in grp if 15 <= age_of(r) <= 25]
+            g15_35 = [r for r in grp if 15 <= age_of(r) <= 35]
+            g15_60 = [r for r in grp if 15 <= age_of(r) <= 60]
+            res.append({
+                "stt": idx, "don_vi": t,
+                "ds_15_25": len(g15_25), "mc_15_25": sum(1 for r in g15_25 if (r.mu_chu_muc or 0) == level),
+                "ds_15_35": len(g15_35), "mc_15_35": sum(1 for r in g15_35 if (r.mu_chu_muc or 0) == level),
+                "ds_15_60": len(g15_60), "mc_15_60": sum(1 for r in g15_60 if (r.mu_chu_muc or 0) == level),
+                "nu_mc_15_60": sum(1 for r in g15_60 if (r.mu_chu_muc or 0) == level and is_female(r)),
+                "dtts_mc_15_60": sum(1 for r in g15_60 if (r.mu_chu_muc or 0) == level and is_dtts(r)),
+            })
+        return res
+
+    t5_5 = build_muc_table(1)
+    t5_6 = build_muc_table(2)
+
+    # 5.7 & 5.8: Kết quả học XMC & công nhận Mức 1 / Mức 2 theo Tổ (Mẫu 2. PCCMC)
+    def build_kq_table(mode: str):
+        res = []
+        for idx, t in enumerate(to_names, 1):
+            grp = [r for r in active if normalize_to_name(r.to_dan_pho) == t and 15 <= age_of(r) <= 60]
+            if mode == "M1":
+                cnt = sum(1 for r in grp if "học xmc" in clean_text(r.tinh_trang_mu_chu).lower())
+            else:
+                cnt = sum(1 for r in grp if "cn bc" in clean_text(r.tinh_trang_mu_chu).lower() or "công nhận" in clean_text(r.tinh_trang_mu_chu).lower())
+            res.append({
+                "stt": idx, "don_vi": t,
+                "ds_15_60": len(grp),
+                "so_luong": cnt,
+                "nu": sum(1 for r in grp if is_female(r) and (("học xmc" in clean_text(r.tinh_trang_mu_chu).lower()) if mode == "M1" else ("cn bc" in clean_text(r.tinh_trang_mu_chu).lower() or "công nhận" in clean_text(r.tinh_trang_mu_chu).lower()))),
+            })
+        return res
+
+    t5_7 = build_kq_table("M1")
+    t5_8 = build_kq_table("M2")
+
+    # 5.11 & 5.11A (Mẫu XMC-5): Thống kê đạt chuẩn xóa mù chữ theo Tổ
+    t5_11 = []
+    for idx, t in enumerate(to_names, 1):
+        grp = [r for r in active if normalize_to_name(r.to_dan_pho) == t]
+        g15_25 = [r for r in grp if 15 <= age_of(r) <= 25]
+        g15_35 = [r for r in grp if 15 <= age_of(r) <= 35]
+        g15_60 = [r for r in grp if 15 <= age_of(r) <= 60]
+        bc_m1_60 = sum(1 for r in g15_60 if (r.mu_chu_muc or 0) != 1)
+        bc_m2_60 = sum(1 for r in g15_60 if (r.mu_chu_muc or 0) == 0)
+        pct_m2_60 = round((bc_m2_60 / len(g15_60)) * 100, 2) if g15_60 else 100.0
+        t5_11.append({
+            "stt": idx, "don_vi": t,
+            "ds_15_25": len(g15_25), "bc_m1_15_25": sum(1 for r in g15_25 if (r.mu_chu_muc or 0) != 1), "bc_m2_15_25": sum(1 for r in g15_25 if (r.mu_chu_muc or 0) == 0),
+            "ds_15_35": len(g15_35), "bc_m1_15_35": sum(1 for r in g15_35 if (r.mu_chu_muc or 0) != 1), "bc_m2_15_35": sum(1 for r in g15_35 if (r.mu_chu_muc or 0) == 0),
+            "ds_15_60": len(g15_60), "bc_m1_15_60": bc_m1_60, "bc_m2_15_60": bc_m2_60,
+            "ty_le_m2_15_60": pct_m2_60,
+            "dat_chuan_muc": 2 if pct_m2_60 >= 90 else (1 if len(g15_60) == 0 or round((bc_m1_60 / len(g15_60)) * 100, 2) >= 90 else 0),
+        })
 
     return {
-        "nam_hoc": nam_hoc,
-        "year": year,
-        "ward_totals": {
-            "households": total_households,
-            "people": len(active_rows),
-            "female": sum(1 for r in active_rows if is_female(r)),
-            "dtts": sum(1 for r in active_rows if is_dtts(r)),
-            "female_dtts": sum(1 for r in active_rows if is_female(r) and is_dtts(r)),
-        },
-        "xmc": {
-            "g15_25": s15_25,
-            "g26_35": s26_35,
-            "g15_35": s15_35,
-            "g36_60": s36_60,
-            "g15_60": s15_60,
-        },
-        "by_to": by_to,
-        "items": [
-            {"code": "Đ12", "name": "Trẻ 5 tuổi ra lớp mẫu giáo (PCGDMN)", "total": c5_tot, "reached": c5_att, "rate": pct(c5_att, c5_tot), "target": ">= 95%"},
-            {"code": "Đ15", "name": "Trẻ 6–14 tuổi đang đi học (PCGDTH)", "total": c6_14_tot, "reached": c6_14_att, "rate": pct(c6_14_att, c6_14_tot), "target": ">= 98%"},
-            {"code": "Đ18", "name": "Thanh thiếu niên 15–18 tuổi tốt nghiệp THCS", "total": c15_18_tot, "reached": c15_18_tn_thcs, "rate": pct(c15_18_tn_thcs, c15_18_tot), "target": ">= 90%"},
-            {"code": "XMC-M1", "name": "Độ tuổi 15–60 đạt chuẩn biết chữ Mức 1", "total": s15_60["total"], "reached": s15_60["lit_m1"], "rate": s15_60["pct_lit_m1"], "target": ">= 90%"},
-            {"code": "XMC-M2", "name": "Độ tuổi 15–60 đạt chuẩn biết chữ Mức 2", "total": s15_60["total"], "reached": s15_60["lit_m2"], "rate": s15_60["pct_lit_m2"], "target": ">= 90%"},
-        ],
+        "5.1": {"title": "Biểu 5.1 — Tổng hợp tình hình số liệu công tác chống mù chữ (15–60 tuổi)", "rows": t5_1},
+        "5.2": {"title": "Biểu 5.2 (XMC-03) — Tổng hợp kết quả xóa mù chữ theo từng độ tuổi (15–60)", "rows": t5_2},
+        "5.3": {"title": "Biểu 5.3 — Thống kê số người mù chữ theo nhóm tuổi", "rows": t5_3},
+        "5.4": {"title": "Biểu 5.4 (Mẫu 3. PCCMC) — Danh sách người mù chữ", "rows": t5_4},
+        "5.5": {"title": "Biểu 5.5 (Mẫu 1. PCCMC) — Thống kê hiện trạng mù chữ Mức 1 (< lớp 3)", "rows": t5_5},
+        "5.6": {"title": "Biểu 5.6 (Mẫu 1. PCCMC) — Thống kê hiện trạng mù chữ Mức 2 (< lớp 5)", "rows": t5_6},
+        "5.7": {"title": "Biểu 5.7 (Mẫu 2. PCCMC) — Kết quả học xóa mù chữ Mức 1", "rows": t5_7},
+        "5.8": {"title": "Biểu 5.8 (Mẫu 2. PCCMC) — Kết quả công nhận xóa mù chữ Mức 2", "rows": t5_8},
+        "5.11": {"title": "Biểu 5.11 / 5.11A (Mẫu XMC-5) — Thống kê đạt chuẩn xóa mù chữ", "rows": t5_11},
     }
 
 
-@app.get("/api/stats/nd20")
-def get_stats_nd20(year: int = 2026, nam_hoc: str = "2026-2027", to_dan_pho: str = ""):
-    db = SessionLocal()
-    try:
-        all_rows = db.query(Resident).filter(Resident.nam_hoc == nam_hoc).all()
-        full_stats = compute_xmc_and_nd20_stats(all_rows, year=year, nam_hoc=nam_hoc)
-        t_filter = normalize_to_name(to_dan_pho) if clean_text(to_dan_pho) and clean_text(to_dan_pho).upper() != "ALL" else "ALL"
-        if t_filter != "ALL":
-            filtered_rows = [r for r in all_rows if normalize_to_name(r.to_dan_pho).lower() == t_filter.lower()]
-            sub_stats = compute_xmc_and_nd20_stats(filtered_rows, year=year, nam_hoc=nam_hoc)
-            sub_stats["selected_to"] = t_filter
-            sub_stats["selected_households"] = sub_stats["ward_totals"]["households"]
-            sub_stats["selected_people"] = sub_stats["ward_totals"]["people"]
-            sub_stats["ward_totals"] = full_stats["ward_totals"]
-            sub_stats["by_to"] = full_stats["by_to"]
-            return sub_stats
-
-        full_stats["selected_to"] = "ALL"
-        full_stats["selected_households"] = full_stats["ward_totals"]["households"]
-        full_stats["selected_people"] = full_stats["ward_totals"]["people"]
-        return full_stats
-    finally:
-        db.close()
-
-
-@app.get("/api/export/nd20.xlsx")
-def export_nd20_excel(year: int = 2026, nam_hoc: str = "2026-2027", to_dan_pho: str = ""):
+@app.get("/api/stats/tables-5")
+def api_tables_5(
+    year: int = 2026,
+    nam_hoc: str = "2026-2027",
+    to_dan_pho: str = "",
+    school_code: str = "",
+):
     db = SessionLocal()
     try:
         rows = db.query(Resident).filter(Resident.nam_hoc == nam_hoc).all()
         if clean_text(to_dan_pho) and clean_text(to_dan_pho).upper() != "ALL":
             t_norm = normalize_to_name(to_dan_pho).lower()
             rows = [r for r in rows if normalize_to_name(r.to_dan_pho).lower() == t_norm]
+        if clean_text(school_code) and clean_text(school_code).upper() != "ALL":
+            sc_norm = clean_text(school_code).upper()
+            rows = [r for r in rows if (r.school_code or "").upper() == sc_norm]
+        return {"ok": True, "year": year, "nam_hoc": nam_hoc, "tables": build_tables_5_1_to_5_11(rows, year=year)}
     finally:
         db.close()
 
-    stats = compute_xmc_and_nd20_stats(rows, year=year, nam_hoc=nam_hoc)
+
+@app.get("/api/export/tables-5.xlsx")
+def export_tables_5_excel(
+    year: int = 2026,
+    nam_hoc: str = "2026-2027",
+    to_dan_pho: str = "",
+    school_code: str = "",
+):
+    db = SessionLocal()
+    try:
+        rows = db.query(Resident).filter(Resident.nam_hoc == nam_hoc).all()
+        if clean_text(to_dan_pho) and clean_text(to_dan_pho).upper() != "ALL":
+            t_norm = normalize_to_name(to_dan_pho).lower()
+            rows = [r for r in rows if normalize_to_name(r.to_dan_pho).lower() == t_norm]
+        if clean_text(school_code) and clean_text(school_code).upper() != "ALL":
+            sc_norm = clean_text(school_code).upper()
+            rows = [r for r in rows if (r.school_code or "").upper() == sc_norm]
+    finally:
+        db.close()
+
+    tables = build_tables_5_1_to_5_11(rows, year=year)
     wb = openpyxl.Workbook()
+    wb.remove(wb.active)
 
     hdr_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
-    hdr_font = Font(name="Times New Roman", size=11, bold=True, color="FFFFFF")
+    hdr_font = Font(name="Times New Roman", size=10, bold=True, color="FFFFFF")
     thin = Side(border_style="thin", color="BFBFBF")
     bdr = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    # Sheet 1: Chỉ tiêu NĐ 20 & XMC
-    ws1 = wb.active
-    ws1.title = "BaoCao_ND20_XMC"
-    ws1["A1"] = "BẢNG TỔNG HỢP CHỈ TIÊU PCGD - XMC (PHƯỜNG 2 BẢO LỘC, LÂM ĐỒNG)"
-    ws1["A1"].font = Font(name="Times New Roman", size=13, bold=True)
-    ws1["A2"] = f"Năm học: {nam_hoc} | Năm tính tuổi: {year} | Tổng nhân khẩu hiệu lực: {stats['ward_totals']['people']}"
-    ws1["A2"].font = Font(name="Times New Roman", size=10, italic=True)
-
-    cols1 = ["Mã chỉ tiêu", "Nội dung chỉ tiêu", "Tổng số", "Số đạt", "Tỷ lệ (%)", "Mức chuẩn"]
-    ws1.append([])
-    ws1.append(cols1)
-    for c_i in range(1, len(cols1) + 1):
-        cell = ws1.cell(row=4, column=c_i)
-        cell.fill = hdr_fill
-        cell.font = hdr_font
-        cell.border = bdr
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-    for r_idx, it in enumerate(stats["items"], start=5):
-        vals = [it["code"], it["name"], it["total"], it["reached"], it["rate"], it["target"]]
-        for c_i, v in enumerate(vals, start=1):
-            c = ws1.cell(row=r_idx, column=c_i, value=v)
-            c.font = Font(name="Times New Roman", size=11, bold=(c_i in (1, 5)))
-            c.border = bdr
-            if c_i in (3, 4, 5):
-                c.alignment = Alignment(horizontal="right", vertical="center")
-            elif c_i == 1:
-                c.alignment = Alignment(horizontal="center", vertical="center")
-
-    # Sheet 2: Tổng hợp XMC 15-60 theo từng Tổ
-    ws2 = wb.create_sheet(title="XMC_15_60_TheoTo")
-    ws2["A1"] = "THỐNG KÊ DÂN SỐ & TÌNH TRẠNG MÙ CHỮ ĐỘ TUỔI 15–60 THEO TỔ"
-    ws2["A2"] = f"Phường 2 Bảo Lộc, Lâm Đồng | Năm học: {nam_hoc} | Năm tính tuổi: {year}"
-    headers2 = [
-        "STT", "Đơn vị (Tổ)", "Số hộ", "DS 15–25", "DS 15–35", "DS 15–60",
-        "Nữ 15–60", "DTTS 15–60", "Mù chữ M1 (< lớp 3)", "Mù chữ M2 (< lớp 5)",
-        "Tỷ lệ biết chữ M1 (%)", "Tỷ lệ biết chữ M2 (%)", "Học XMC", "Công nhận M2"
-    ]
-    ws2.append([])
-    ws2.append(headers2)
-    for c_i in range(1, len(headers2) + 1):
-        cell = ws2.cell(row=4, column=c_i)
-        cell.fill = hdr_fill
-        cell.font = hdr_font
-        cell.border = bdr
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-    for idx, t in enumerate(stats["by_to"], start=1):
-        row_vals = [
-            idx, t["to_dan_pho"], t["households"], t["ds_15_25"], t["ds_15_35"], t["ds_15_60"],
-            t["nu_15_60"], t["dtts_15_60"], t["m1_15_60"], t["m2_15_60"],
-            t["pct_lit_m1_15_60"], t["pct_lit_m2_15_60"], t["hoc_xmc"], t["cn_m2"],
-        ]
-        ws2.append(row_vals)
-        for c_i in range(1, len(row_vals) + 1):
-            c = ws2.cell(row=4 + idx, column=c_i)
-            c.font = Font(name="Times New Roman", size=10)
-            c.border = bdr
-            if c_i >= 3:
-                c.alignment = Alignment(horizontal="right", vertical="center")
-
-    for sh in [ws1, ws2]:
-        for col in sh.columns:
+    for code_key, obj in tables.items():
+        ws = wb.create_sheet(title=f"Bieu_{code_key}"[:31])
+        ws["A1"] = obj["title"]
+        ws["A1"].font = Font(name="Times New Roman", size=12, bold=True)
+        ws["A2"] = f"Phường 2 Bảo Lộc, Lâm Đồng | Năm học: {nam_hoc} | Năm tính tuổi: {year}"
+        ws.append([])
+        t_rows = obj["rows"]
+        if not t_rows:
+            ws.append(["Không có dữ liệu"])
+            continue
+        headers = list(t_rows[0].keys())
+        ws.append(headers)
+        for c_i in range(1, len(headers) + 1):
+            cell = ws.cell(row=4, column=c_i)
+            cell.fill = hdr_fill
+            cell.font = hdr_font
+            cell.border = bdr
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for r_idx, item in enumerate(t_rows, start=5):
+            for c_i, k in enumerate(headers, start=1):
+                c = ws.cell(row=r_idx, column=c_i, value=item[k])
+                c.font = Font(name="Times New Roman", size=10)
+                c.border = bdr
+        for col in ws.columns:
             letter = openpyxl.utils.get_column_letter(col[0].column)
-            max_w = max([len(str(c.value or "")) for c in col] + [12])
-            sh.column_dimensions[letter].width = min(max_w + 4, 46)
+            max_w = max([len(str(c.value or "")) for c in col] + [10])
+            ws.column_dimensions[letter].width = min(max_w + 3, 42)
 
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
-    filename = f"BaoCao_PCGD_XMC_{nam_hoc}_{year}.xlsx"
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": f'attachment; filename="Bieu_5_1_den_5_11_{nam_hoc}_{year}.xlsx"'},
     )
