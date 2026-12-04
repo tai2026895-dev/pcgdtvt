@@ -34,15 +34,21 @@
   <script>
     async function handleLogin(e) {
       e.preventDefault();
-      const fd = new FormData(e.target);
-      const res = await fetch("/api/login", { method: "POST", body: fd });
-      const data = await res.json();
-      if (res.ok && data.ok) {
-        location.reload();
-      } else {
-        const err = document.getElementById("loginErr");
-        err.textContent = data.message || "Đăng nhập thất bại";
-        err.classList.remove("d-none");
+      try {
+        const fd = new FormData(e.target);
+        const res = await fetch("/api/login", { method: "POST", body: fd });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          location.reload();
+        } else {
+          const err = document.getElementById("loginErr");
+          err.textContent = data.message || "Đăng nhập thất bại";
+          err.classList.remove("d-none");
+        }
+      } catch (err) {
+        const box = document.getElementById("loginErr");
+        box.textContent = "Lỗi hệ thống hoặc mất kết nối server.";
+        box.classList.remove("d-none");
       }
     }
   </script>
@@ -208,87 +214,126 @@
     }
 
     async function handleLogout() {
-      await fetch("/api/logout", { method: "POST" });
-      location.reload();
+      try {
+        await fetch("/api/logout", { method: "POST" });
+        location.reload();
+      } catch (e) {
+        location.reload();
+      }
     }
 
     async function loadStats() {
       const namHoc = document.getElementById("statNamHoc").value || "2026-2027";
       const year = document.getElementById("statYear").value || "2026";
       document.getElementById("btnExportExcel").href = `/api/export/nd20.xlsx?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`;
-      const res = await fetch(`/api/stats/nd20?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`);
-      const data = await res.json();
-      document.getElementById("statSummary").textContent = `Năm học: ${data.nam_hoc} | Năm tính tuổi: ${data.year} | Tổng bản ghi: ${data.total_records}`;
-      document.getElementById("statsBody").innerHTML = data.items.map(it => `
-        <tr>
-          <td>${it.code}</td>
-          <td>${it.name}</td>
-          <td class="text-end">${it.total}</td>
-          <td class="text-end">${it.reached}</td>
-          <td class="text-end fw-bold">${it.rate}%</td>
-          <td>${it.target}</td>
-        </tr>
-      `).join("");
+      try {
+        const res = await fetch(`/api/stats/nd20?year=${encodeURIComponent(year)}&nam_hoc=${encodeURIComponent(namHoc)}`);
+        if (!res.ok) throw new Error("Server error");
+        const data = await res.json();
+        document.getElementById("statSummary").textContent = `Năm học: ${data.nam_hoc} | Năm tính tuổi: ${data.year} | Tổng bản ghi: ${data.total_records}`;
+        document.getElementById("statsBody").innerHTML = data.items.map(it => `
+          <tr>
+            <td>${it.code}</td>
+            <td>${it.name}</td>
+            <td class="text-end">${it.total}</td>
+            <td class="text-end">${it.reached}</td>
+            <td class="text-end fw-bold">${it.rate}%</td>
+            <td>${it.target}</td>
+          </tr>
+        `).join("");
+      } catch (err) {
+        document.getElementById("statSummary").textContent = "Không thể tải dữ liệu thống kê từ server.";
+      }
     }
 
     async function handleImport(e) {
       e.preventDefault();
-      const res = await fetch("/api/import-excel", { method: "POST", body: new FormData(e.target) });
-      const data = await res.json();
       const box = document.getElementById("importMsg");
-      box.textContent = data.message || data.detail || "Hoàn tất";
-      box.classList.remove("d-none");
-      loadStats();
+      try {
+        const res = await fetch("/api/import-excel", { method: "POST", body: new FormData(e.target) });
+        const data = await res.json();
+        box.textContent = data.message || data.detail || "Hoàn tất";
+        box.classList.remove("d-none");
+        loadStats();
+      } catch (err) {
+        box.textContent = "Lỗi upload hoặc xử lý file từ phía server.";
+        box.classList.remove("d-none");
+      }
     }
 
     async function handleAddResident(e) {
       e.preventDefault();
-      const res = await fetch("/api/residents", { method: "POST", body: new FormData(e.target) });
-      const data = await res.json();
-      alert(data.message || data.detail || "Đã lưu");
-      if (res.ok) e.target.reset();
+      try {
+        const res = await fetch("/api/residents", { method: "POST", body: new FormData(e.target) });
+        const data = await res.json();
+        alert(data.message || data.detail || "Đã lưu");
+        if (res.ok) e.target.reset();
+      } catch (err) {
+        alert("Lỗi kết nối khi lưu đối tượng!");
+      }
     }
 
     async function sendOtp() {
-      const fd = new FormData();
-      fd.append("email", document.getElementById("otpEmail").value);
-      const res = await fetch("/api/otp/send", { method: "POST", body: fd });
-      const data = await res.json();
-      alert(data.message || data.detail);
-      if (data.dev_otp) document.getElementById("otpHint").textContent = "OTP thử nghiệm: " + data.dev_otp;
+      try {
+        const fd = new FormData();
+        fd.append("email", document.getElementById("otpEmail").value);
+        const res = await fetch("/api/otp/send", { method: "POST", body: fd });
+        const data = await res.json();
+        alert(data.message || data.detail);
+        if (data.dev_otp) document.getElementById("otpHint").textContent = "OTP thử nghiệm: " + data.dev_otp;
+      } catch (err) {
+        alert("Lỗi kết nối khi gửi OTP!");
+      }
     }
 
     async function verifyOtp() {
-      const fd = new FormData();
-      fd.append("resident_id", document.getElementById("otpResId").value);
-      fd.append("email", document.getElementById("otpEmail").value);
-      fd.append("otp_code", document.getElementById("otpCode").value);
-      const res = await fetch("/api/otp/sign", { method: "POST", body: fd });
-      const data = await res.json();
-      alert(data.message || data.detail);
+      try {
+        const fd = new FormData();
+        fd.append("resident_id", document.getElementById("otpResId").value);
+        fd.append("email", document.getElementById("otpEmail").value);
+        fd.append("otp_code", document.getElementById("otpCode").value);
+        const res = await fetch("/api/otp/sign", { method: "POST", body: fd });
+        const data = await res.json();
+        alert(data.message || data.detail);
+      } catch (err) {
+        alert("Lỗi kết nối khi ký xác thực!");
+      }
     }
 
     async function loadUsers() {
       const el = document.getElementById("usersBody");
       if (!el) return;
-      const res = await fetch("/api/users");
-      const list = await res.json();
-      el.innerHTML = list.map(u => `<tr><td>${u.id}</td><td>${u.unit_name}</td><td>${u.email}</td><td>${u.role}</td><td>${u.scope}</td></tr>`).join("");
+      try {
+        const res = await fetch("/api/users");
+        if (!res.ok) return;
+        const list = await res.json();
+        el.innerHTML = list.map(u => `<tr><td>${u.id}</td><td>${u.unit_name}</td><td>${u.email}</td><td>${u.role}</td><td>${u.scope}</td></tr>`).join("");
+      } catch (err) {
+        console.error(err);
+      }
     }
 
     async function handleCreateUser(e) {
       e.preventDefault();
-      const res = await fetch("/api/users", { method: "POST", body: new FormData(e.target) });
-      const data = await res.json();
-      alert(data.message || data.detail);
-      if (res.ok) { e.target.reset(); loadUsers(); }
+      try {
+        const res = await fetch("/api/users", { method: "POST", body: new FormData(e.target) });
+        const data = await res.json();
+        alert(data.message || data.detail);
+        if (res.ok) { e.target.reset(); loadUsers(); }
+      } catch (err) {
+        alert("Lỗi kết nối khi tạo tài khoản!");
+      }
     }
 
     async function handleRollover(e) {
       e.preventDefault();
-      const res = await fetch("/api/rollover", { method: "POST", body: new FormData(e.target) });
-      const data = await res.json();
-      alert(data.message || data.detail);
+      try {
+        const res = await fetch("/api/rollover", { method: "POST", body: new FormData(e.target) });
+        const data = await res.json();
+        alert(data.message || data.detail);
+      } catch (err) {
+        alert("Lỗi kết nối khi thực hiện kế thừa!");
+      }
     }
 
     loadStats();
